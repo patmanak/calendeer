@@ -516,17 +516,26 @@ class SystemCreateController(
         if (!maySend()) return false
         val submitted = imports.submitLocalCreate(target, retained.localId, retained.captureId, retained.attempt, guarded,
             pushAllowed = maySend)
-        // Inspection of an older uncertain request never enters submitCaptured.
-        if (submitting && submitted !is CreateSubmissionObservation.Verified) onFailure?.invoke()
         if (!active(target, epoch)) return false
+        // A detached CREATE cannot prove the master and its new child from the write response.
+        // Bind an actual, durably claimed occurrence by signed readback in this same pass.
         if (submitted !is CreateSubmissionObservation.Verified) {
-            work.status(retained, if (attempts.read(target, retained.attempt)?.state == CreateAttemptState.OUTCOME_UNKNOWN)
-                SystemCreateWorkStatus.UNKNOWN else SystemCreateWorkStatus.WAITING)
-            return false
+            val attempt = attempts.read(target, retained.attempt)
+            val unknown = attempt?.state == CreateAttemptState.OUTCOME_UNKNOWN
+            if (!submitting || !unknown || port.occurrenceSubmissionFormat != attempt?.format || !maySend()) {
+                if (submitting) onFailure?.invoke()
+                work.status(retained, if (unknown) SystemCreateWorkStatus.UNKNOWN else SystemCreateWorkStatus.WAITING)
+                return false
+            }
         }
         val submissionFailure = if (submitting) onFailure else null
         if (imports.bindLocalCreateObservation(target, retained.localId, retained.captureId, retained.attempt, guarded)
-            != CapturedCreateBindingResult.RETAINED) return waiting(retained, submissionFailure)
+            != CapturedCreateBindingResult.RETAINED) {
+            if (submitted is CreateSubmissionObservation.Verified) return waiting(retained, submissionFailure)
+            submissionFailure?.invoke()
+            work.status(retained, SystemCreateWorkStatus.UNKNOWN)
+            return false
+        }
         if (!active(target, epoch)) return false
         if (imports.attachLocalCreateBinding(target, retained.localId, retained.captureId, retained.attempt)
             != CapturedCreateAttachmentResult.ATTACHED) return waiting(retained, submissionFailure)

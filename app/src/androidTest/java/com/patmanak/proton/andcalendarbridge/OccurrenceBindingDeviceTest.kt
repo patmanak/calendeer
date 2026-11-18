@@ -17,10 +17,12 @@ class OccurrenceBindingDeviceTest {
         val attempt = MutationId(java.util.UUID.randomUUID().toString())
         var remoteId = EventId("synthetic-remote-child")
         var inspections = 0
+        var hiddenInspections = 0
         var afterRead: suspend () -> Unit = {}
 
         override suspend fun inspectCaptured(record: CreateAttemptRecord, expected: CalendarCreateDraft): CreateSubmissionObservation {
             inspections++
+            if (inspections <= hiddenInspections) return CreateSubmissionObservation.Unknown
             val content = readCapturedExpectation(record, expected) ?: return CreateSubmissionObservation.Unknown
             afterRead()
             return CreateSubmissionObservation.Verified(CreateAttemptIdentity.of(record),

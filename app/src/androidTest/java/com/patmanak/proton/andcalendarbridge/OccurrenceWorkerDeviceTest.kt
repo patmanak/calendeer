@@ -15,12 +15,15 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class OccurrenceWorkerDeviceTest {
-    @Test fun discoversOneRealExceptionWhileOfflineThenRecoversItsUnknownSendThroughHandoff() = runBlocking {
+    @Test fun verifiesTheFirstExceptionInTheSameWorkerPass() = journey(false)
+    @Test fun recoversAnInitiallyInvisibleExceptionWithoutAnotherSend() = journey(true)
+
+    private fun journey(delayReadback: Boolean) = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("providerFixture") == "true")
         val f = SystemCreatePipelineDeviceTest.Fixture(ApplicationProvider.getApplicationContext())
         try {
             f.seed()
-            val port = OccurrenceBindingDeviceTest.Port()
+            val port = OccurrenceBindingDeviceTest.Port().apply { hiddenInspections = if (delayReadback) 1 else 0 }
             f.usePort(port)
             val start = Instant.parse("2030-04-01T09:00:00Z")
             val master = RemoteChange.Upsert(EventId("worker-master"), Revision("first"), EventContent("Worker series",
@@ -48,8 +51,11 @@ class OccurrenceWorkerDeviceTest {
             assertEquals(0, port.sends)
             f.captures.admitCapture = { it == f.target }
             assertEquals(master, f.captures.readIntent(f.target, work.localId)?.occurrence?.master)
-            assertEquals(ImportRunResult.COMPLETE, f.controller.run(network = true))
-            assertEquals(SystemCreateWorkStatus.UNKNOWN, f.work.read(f.target, f.row)?.status)
+            var failures = 0
+            assertEquals(ImportRunResult.COMPLETE, f.controller.run(network = true, onFailure = { failures++ }))
+            assertEquals(if (delayReadback) 1 else 0, failures)
+            assertEquals(if (delayReadback) SystemCreateWorkStatus.UNKNOWN else SystemCreateWorkStatus.COMPLETE,
+                f.work.read(f.target, f.row)?.status)
             assertEquals(1, port.sends)
             assertEquals(ImportRunResult.COMPLETE, f.controller.run(network = true))
             assertEquals(SystemCreateWorkStatus.COMPLETE, f.work.read(f.target, f.row)?.status)
