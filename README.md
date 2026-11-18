@@ -39,7 +39,8 @@ Screenshots use fictional account and calendar data.
 | View events offline | Selected events, times, all-day dates, locations, descriptions, supported recurrences, personal reminders and event colors. Settings can display the calendar color instead. |
 | Edit ordinary personal events | Create, edit and delete supported events. Editing covers title, description, location, date, time zone, personal reminders and colors from Proton’s palette. |
 | Edit a repeating event | Create or edit a whole personal daily series with 2–366 occurrences and an interval of 1–365 days. Whole-series edits require a series without individual exceptions and unambiguous times. |
-| Edit one occurrence, delete a series or change guests | These outgoing operations are still in development. Unsupported changes stay on the phone and the affected calendar shows their status. Invitations and cancellations are outside the current release profile. |
+| Edit one occurrence | Choosing “Only this event” saves the change on the phone. Proton Calendar still shows the original occurrence. |
+| Delete a series or change guests | These changes stay on the phone and the affected calendar shows their status. Invitation and cancellation delivery are required for the 0.1 candidate and are still in development. |
 
 Changes can be captured offline. Background sync requests run hourly by default
 and Android controls when work runs. Settings offer intervals from 15 minutes to
