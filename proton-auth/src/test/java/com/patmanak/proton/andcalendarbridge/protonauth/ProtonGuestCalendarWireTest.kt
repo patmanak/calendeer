@@ -40,6 +40,47 @@ class ProtonGuestCalendarWireTest {
         }, null))
     }
 
+    @Test fun readOnlyParticipantMetadataMustHaveItsDocumentedType() {
+        val base = guests.single().jsonObject
+        fun matches(vararg fields: Pair<String, JsonElement>) = ProtonGuestCalendarWire.statusMatches(
+            buildJsonObject { put("AttendeesInfo", info(JsonArray(listOf(JsonObject(base + fields.toMap()))))) }, token)
+        assertTrue(matches("UpdateTime" to JsonNull))
+        assertTrue(matches("UpdateTime" to JsonPrimitive(42)))
+        assertFalse(matches("UpdateTime" to JsonPrimitive("42")))
+        assertFalse(matches("UpdateTime" to JsonPrimitive(-1)))
+        assertFalse(matches("ID" to JsonPrimitive(42)))
+        assertFalse(matches("ID" to JsonPrimitive("")))
+        assertFalse(matches("Role" to JsonPrimitive(1)))
+    }
+
+    @Test fun toleratesOneEmptyAuxiliaryArrayWhenTheCompleteRosterConfirmsTheSignedGuest() {
+        val empty = JsonArray(emptyList())
+        val populated = JsonArray(listOf(JsonPrimitive("preserve")))
+        val extra = "FixtureMetadata"
+        fun person(value: JsonElement, name: String = extra) =
+            JsonObject(guests.single().jsonObject + (name to value))
+        fun row(legacy: JsonObject?, actual: JsonObject?) = buildJsonObject {
+            if (legacy != null) put("Attendees", JsonArray(listOf(legacy)))
+            if (actual != null) put("AttendeesInfo", info(JsonArray(listOf(actual))))
+        }
+        val second = JsonObject(person(empty) + ("Extra" to empty))
+        val answered = JsonObject(person(empty) + ("Status" to JsonPrimitive(3)))
+        val over = person(JsonArray(List(17) { JsonPrimitive(0) }))
+        val compact = JsonObject(guests.single().jsonObject - setOf("ID", "UpdateTime", "Comment"))
+        val otherId = JsonObject(person(empty) + ("ID" to JsonPrimitive("different")))
+        val newTime = JsonObject(person(empty) + ("UpdateTime" to JsonPrimitive(1)))
+        for (allowed in listOf(row(person(empty), person(empty)), row(null, person(empty)), row(compact, person(empty)), row(person(empty), compact),
+            row(person(empty), newTime), row(person(empty), guests.single().jsonObject))) {
+            assertTrue(ProtonGuestCalendarWire.statusMatches(allowed, token))
+        }
+        for (invalid in listOf(row(person(populated), person(populated)), row(person(empty), person(populated)), row(person(empty), person(empty, "Different")),
+            row(person(empty), null), row(person(empty), otherId), row(second, second), row(answered, answered),
+            row(person(JsonNull), person(JsonNull)), row(over, over))) {
+            assertFalse(ProtonGuestCalendarWire.statusMatches(invalid, token))
+        }
+        assertFalse(ProtonGuestCalendarWire.statusMatches(row(compact, person(populated)), token))
+    }
+
     @Test fun addingAFirstGuestPromotesOwnedSourcePreservingSequenceAndOtherSignedFields() {
         val stamp = Instant.parse("2026-11-18T09:22:00Z")
         val uid = "fixture@example.invalid"

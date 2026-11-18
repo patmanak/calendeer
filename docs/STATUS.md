@@ -66,10 +66,10 @@ maintainer approval and the [distribution checks](FDROID.md).
   Removal planning checks signed family members and preserves existing exclusions.
   Whole-series deletion can prepare a sealed batch and inspect each member after an
   uncertain response. Series deletion still needs a worker and native acknowledgement. [Occurrence support](research/OCCURRENCE_WRITES.md).
-- Organizer guest changes have encrypted REQUEST/CANCEL preparation for one internal
-  recipient. Instrumented tests decrypt and verify both attachments. Separate durable
-  claims keep an interrupted Calendar edit from replaying Mail. The real Mail and
-  Calendar transports and end-to-end recipient delivery still need qualification. [Guest changes](research/GUEST_WRITES.md).
+- On a test phone, Proton Mail accepted one invitation and its cancellation for the
+  same event. Signed Proton Calendar reads confirmed the guest was added and removed.
+  Android imported both revisions. Recipient inbox verification and triggering sends
+  from ordinary Android calendar edits remain open. [Guest changes](research/GUEST_WRITES.md).
 - UNKNOWN is inspect-only, never reset/resend. Unsupported local changes and
   conflicts retain their variants. Native permission/account/generation and consent
   are rechecked; a system sync request cannot lift a paused CREATE.

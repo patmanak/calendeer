@@ -4,7 +4,7 @@ Source inspection on 2026-11-18. V05 requires both a changed guest list on
 Proton web and an invitation or cancellation received by the guest. Android
 Calendar release/2.34.1 at `dbc20fa485ca9a3e02988ec8f430145fc9e0b1af` and
 the published Proton Core 36.8.0 Mail sources establish the following contract.
-No service delivery or third-party integration was tested in this study.
+The controlled device test below covers delivery from the organizer's side.
 
 ## Two independent service operations
 
@@ -169,7 +169,8 @@ The local journal supports these transitions for one already upgraded event:
 | Mail claimed without correlated response | Inspect only. Calendar remains unclaimed. A matching current guest list cannot clear Mail uncertainty. |
 | Mail response retained, Calendar unclaimed | Recheck full source and admission. Atomically claim only Calendar. Preserve the Mail receipt if the source changed. |
 | Calendar claimed without proven readback | Inspect the exact event against its identity and signed guest changes. Never submit either operation again. |
-| Both responses/readback proven | Retain the owner until native/SQL acknowledgement against the original capture is implemented and proven. |
+| Calendar explicitly rejected the claimed change | Retain Mail acceptance and the terminal Calendar refusal. A later read cannot convert this refusal into success. |
+| Both operations proven | Keep the owner until a new signed read verifies the retained Calendar receipt and the same revision is clean on the owned Android row. Completion permits a subsequent change to this event. |
 
 Each claim and receipt must compare the previous durable state and both frozen
 request identities in one transaction. Freezing must include the intended mail
@@ -177,7 +178,24 @@ recipient and attachment method as well as the calendar request. A retry after a
 process kill can send only an unclaimed leg. A recognized rejection remains a
 visible partial operation if its peer already succeeded.
 
-Qualification requires a controlled organizer account with an enabled sending
+## Live qualification
+
+On a physical Android phone, Calendeer sent one REQUEST and then one CANCEL
+for a single Proton recipient on the same timed event. Proton Mail accepted
+both messages. After each send, Calendeer verified the signed event partitions,
+checked the expected guest list and observed the new revision on the same owned
+Android event. After the first Calendar response, inspection recovered the pending
+operation without repeating either send. Receipt in the guest's mailbox remains
+unverified. The device test invoked the organizer delivery path directly. Guest
+edits in Android calendar apps still require a connection to this path.
+
+The Calendar reader checks every returned roster against the signed event. The
+complete roster and its deprecated projection can carry different optional
+metadata for the same pending guest. A single empty auxiliary array is accepted
+when the complete view is present. Conflicting participant identities, partial
+lists and unrecognized nonempty fields keep the operation pending.
+
+Recipient qualification requires a controlled organizer account with an enabled sending
 address and a separately authorized, inspectable guest mailbox. Use a synthetic
 simple event. Check that adding the guest produces one matching REQUEST and
 removing the same guest produces one matching CANCEL in that mailbox, with the

@@ -69,6 +69,10 @@ internal class ProtonGuestDeliveryAdapter(private val sessions: CatalogSessionSo
                 attachment, subject, subject))
             val bytes = pkg.encodedForSealing()
             try {
+                // Both frozen requests must pass the actual one-shot wire validators before Mail can be claimed.
+                ProtonGuestCalendarWire.dispatchBytes(source.event.value, prepared.request).fill(0)
+                ProtonGuestMailDispatchAttempt(run.session.sessionId.id, prepared.organizer.email,
+                    source.recipient, source.method.name, bytes) { false }.close()
                 run.checkAccess()
                 codec.seal(source, buildJsonObject {
                     put("row", s.row); put("authority", s.authority); put("sender", prepared.organizer.email)

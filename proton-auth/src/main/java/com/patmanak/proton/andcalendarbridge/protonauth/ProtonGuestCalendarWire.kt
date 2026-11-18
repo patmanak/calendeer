@@ -13,6 +13,12 @@ internal object ProtonGuestCalendarWire {
         "Notifications", "Color", "VideoConferencingData", "SharedEventContent")
     private val addFields = setOf("AttendeesEventContent", "AddedProtonAttendees", "Attendees")
     private val removeFields = setOf("RemovedAttendeeAddresses", "Attendees")
+    private val statusFields = setOf("ID", "Token", "Status", "UpdateTime", "Comment")
+    private fun validStatusId(value: JsonElement?) =
+        value == null || value is JsonPrimitive && value.isString && value.content.length in 1..1024 &&
+            value.content.none { it.isWhitespace() || it.isISOControl() }
+    private fun validUpdateTime(value: JsonElement?) = value == null || value == JsonNull ||
+        value is JsonPrimitive && !value.isString && value.longOrNull?.let { it >= 0 } == true
     fun statusMatches(row: JsonObject, token: String?): Boolean = try {
         val views = listOfNotNull(row["Attendees"]?.takeUnless { it == JsonNull }?.jsonArray,
             row["AttendeesInfo"]?.takeUnless { it == JsonNull }?.jsonObject?.let { info ->
@@ -20,14 +26,30 @@ internal object ProtonGuestCalendarWire {
                     info.number("MoreAttendees") == 0L && ("Code" !in info || info.number("Code") == 1000L))
                 info.array("Attendees")
             })
-        views.isNotEmpty() && views.all { rows ->
+        val ordinary = views.isNotEmpty() && views.all { rows ->
             if (token == null) rows.isEmpty() else rows.singleOrNull()?.jsonObject?.let { status ->
-                status.keys.all { it in setOf("ID", "Token", "Status", "UpdateTime", "Comment") } &&
+                validStatusId(status["ID"]) && validUpdateTime(status["UpdateTime"]) &&
                     status.string("Token") == token && status.number("Status") == 0L &&
                     (status["Comment"] == null || status["Comment"] == JsonNull)
             } == true
         }
+        ordinary && (token == null || compatibleParticipantViews(views, row["AttendeesInfo"] is JsonObject))
     } catch (_: Exception) { false }
+
+    /** AttendeesInfo supersedes the deprecated Attendees projection. Both bind the same pending token when present.
+     * Readback checks exact signed packets separately. No auxiliary value supplies identity, status or rights.
+     */
+    private fun compatibleParticipantViews(views: List<JsonArray>, hasFullView: Boolean): Boolean {
+        val records = views.map { it.single().jsonObject }
+        if (records.mapNotNull { it["ID"] }.distinct().size > 1) return false
+        val extras = records.map { it - statusFields }
+        if (extras.all { it.isEmpty() }) return true
+        if (!hasFullView) return false
+        val extension = extras.flatMap { it.entries }.distinct().singleOrNull() ?: return false
+        if (extension.key.length !in 1..128 || extension.key.any { it.isISOControl() }) return false
+        val values = extension.value as? JsonArray ?: return false
+        return values.isEmpty()
+    }
 
     fun qualify(row: JsonObject) {
         require(row.toString().length <= 2_000_000)
@@ -111,12 +133,14 @@ internal object ProtonGuestCalendarWire {
         fun signed(name: String, field: String) =
             (event[name]?.jsonArray ?: empty).map { JsonObject(it.jsonObject + ("Author" to JsonPrimitive(author))) }
                 .sortedBy { it.number("Type") } == current.array(field).map { it.jsonObject }.sortedBy { it.number("Type") }
-        fun editClock() = ("LastEditTime" in current) == ("LastEditTime" in source) &&
-            ("LastEditTime" !in current || current.number("LastEditTime") >= source.number("LastEditTime") &&
-                (current["LastEditTime"] == source["LastEditTime"] || current["LastEditTime"] == current["ModifyTime"]))
         val token = event.array("Attendees").singleOrNull()?.jsonObject?.string("Token")
         JsonObject(source - changed) == JsonObject(current - changed) && current.number("ModifyTime") >= source.number("ModifyTime") &&
-            editClock() && signed("SharedEventContent", "SharedEvents") && signed("CalendarEventContent", "CalendarEvents") &&
+            editClockMatches(source, current) && signed("SharedEventContent", "SharedEvents") && signed("CalendarEventContent", "CalendarEvents") &&
             signed("AttendeesEventContent", "AttendeesEvents") && statusMatches(current, token)
     } catch (_: Exception) { false }
+
+    private fun editClockMatches(source: JsonObject, current: JsonObject) =
+        ("LastEditTime" in current) == ("LastEditTime" in source) &&
+            ("LastEditTime" !in current || current.number("LastEditTime") >= source.number("LastEditTime") &&
+                (current["LastEditTime"] == source["LastEditTime"] || current["LastEditTime"] == current["ModifyTime"]))
 }
