@@ -97,9 +97,9 @@ restartable. Display pagination is not evidence of complete remote membership.
 ## Initial L9d subset and gates
 
 Retain the existing finite DAILY master rule, rights and timezone restrictions.
-Initially admit only the first detached child of a master whose complete remote
-and native family has no existing exceptions. Updating an existing detached child
-remains unsupported in this first profile. Admit one exact original slot, no
+The initial profile admitted only the first detached child of a master whose complete remote
+and native family had no existing exceptions. Subsequent profiles are described
+under [further edits](#further-edits-in-the-same-series). Admit one exact original slot, no
 guests, no cancellation, no guessed parent or duplicate slot. Target edits are
 title, time (including a moved occurrence),
 reminders and Proton-palette color. The master must be unchanged. Initially require
@@ -305,3 +305,43 @@ advancing its baseline and qualifying a subsequent child revision.
 A change to series geometry or deletion of the master keeps the incoming
 projection in `CREATE_PENDING`. Retiring the pair requires separate evidence
 for the exception's removal.
+
+## Further edits in the same series
+
+Selecting a different generated date creates a distinct detached child. The
+additional-occurrence capsule records each existing child's ID, revision and
+original slot. Preparation and claim require the requested slot to be free.
+Readback requires one additional signed child and the original master and
+siblings. Earlier first-occurrence capsules retain their original membership
+checks. In a physical /e/OS trial the third date was renamed after the middle
+one had been edited. Independent reads confirmed both original revisions and
+the new event on the selected date.
+
+Editing an acknowledged Calendeer exception uses personal UPDATE v4. Its
+intent identifies the existing child and freezes its original recurrence slot,
+the master and the siblings. The update reuses the child's ID and shared key.
+Readback requires the signed new child revision and the frozen family. A lost
+response permits inspection only. A pending Android acknowledgement can resume
+against the same receipt if the user has kept the submitted content. The Android
+projection retains the local organizer so calendar apps can reopen the child
+for editing. Incoming sync repairs older clean children in pages of eight
+after verifying their calendar, master and creation receipt.
+
+When resuming a prepared UPDATE, the worker opens the original CREATE capsule
+before entering the authenticated submission. The callback checks the exact
+stored capsule, its binding, current policy, local edit and Provider rows while
+the adapter holds its lock. This permits recovery after an app upgrade.
+
+In the physical /e/OS trial the edited middle occurrence had one prepared
+UPDATE when the app was upgraded. A normal sync resumed it. Independent
+readback confirmed the same child ID at a new revision, its original slot,
+and the unchanged master and third-date exception. Android acknowledged the
+change on the original Provider row. The third date was then edited again
+in /e/OS with Calendeer closed. Automatic sync completed one UPDATE on the
+same native row and Proton ID. A separate signed read verified that the
+middle date kept its updated revision and the family still had three members.
+
+The series must be personal, finite DAILY, without guests or exclusions, and
+each original slot must be unambiguous. A pending sibling or incomplete family
+can delay the edit. A remote master geometry change remains outside this
+profile. The remote checks are successive reads and do not lock the series.

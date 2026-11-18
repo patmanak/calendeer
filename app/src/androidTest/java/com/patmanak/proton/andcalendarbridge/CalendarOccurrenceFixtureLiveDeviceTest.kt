@@ -13,6 +13,7 @@ import com.patmanak.proton.andcalendarbridge.data.outgoing.CreateAttemptStore
 import com.patmanak.proton.andcalendarbridge.data.outgoing.LocalCreateStore
 import com.patmanak.proton.andcalendarbridge.data.outgoing.SystemCreateWorkStatus
 import com.patmanak.proton.andcalendarbridge.data.outgoing.SystemCreateWorkStore
+import com.patmanak.proton.andcalendarbridge.data.outgoing.TitleUpdateAttemptStore
 import com.patmanak.proton.andcalendarbridge.protonauth.ProtonAuthentication
 import com.patmanak.proton.andcalendarbridge.protonauth.ProtonCreateSubmissionProbe
 import com.patmanak.proton.andcalendarbridge.sync.*
@@ -35,7 +36,8 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
     @Test fun enrollRemoteMasterForClientEdit() = runBlocking {
         val args = InstrumentationRegistry.getArguments()
         val phase = args.getString("occurrenceFixturePhase")
-        assumeTrue(phase in setOf("OPEN", "CLOSE", "SEED", "PROJECT", "CHILD", "VERIFY_WORKER"))
+        val repeat = phase == "VERIFY_REPEAT" || phase == "VERIFY_SIBLING_REPEAT"
+        assumeTrue(repeat || phase in setOf("OPEN", "CLOSE", "SEED", "PROJECT", "CHILD", "VERIFY_WORKER", "VERIFY_SIBLING"))
         val token = requireNotNull(args.getString("occurrenceFixture"))
         val enrollment = requireNotNull(args.getString("occurrenceAccountHash"))
         require(token.matches(Regex("[a-f0-9]{12}")) && enrollment.matches(Regex("[a-f0-9]{64}")))
@@ -104,7 +106,8 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
             prefs.getLong("generation", -1) == target.generation)
         val stamp = Instant.parse(prefs.getString("stamp", null))
         val start = stamp.atZone(ZoneOffset.UTC).toLocalDate().plusDays(2).atTime(12, 0).toInstant(ZoneOffset.UTC)
-        val slot = start.plus(1, ChronoUnit.DAYS)
+        val sibling = phase == "VERIFY_SIBLING" || phase == "VERIFY_SIBLING_REPEAT"
+        val slot = start.plus(if (sibling) 2 else 1, ChronoUnit.DAYS)
         val id = MutationId("occurrence-master-$token")
         val title = "Calendeer series $token"
         val draft = CalendarCreateDraft(target, id, stamp,
@@ -151,20 +154,68 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
                 delay(5_000)
             } while (true)
         }
-        if (phase == "CHILD" || phase == "VERIFY_WORKER") {
+        if (repeat || phase in setOf("CHILD", "VERIFY_WORKER", "VERIFY_SIBLING")) {
             val parent = prefs.getLong("row", -1)
             val calendar = prefs.getLong("nativeCalendar", -1)
             check(parent > 0 && calendar > 0)
-            val row = app.contentResolver.query(Events.CONTENT_URI, arrayOf(Events._ID),
-                "${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID}=? AND ${Events.ORIGINAL_INSTANCE_TIME}=? AND ${Events.TITLE}=? AND ${Events.DELETED}=0",
-                arrayOf(calendar.toString(), parent.toString(), slot.toEpochMilli().toString(), "Calendeer exception $token"), null)?.use {
+            val expectedTitle = when (phase) {
+                "VERIFY_SIBLING_REPEAT" -> "Calendeer revised sibling $token"
+                "VERIFY_SIBLING" -> "Calendeer sibling $token"
+                "VERIFY_REPEAT" -> "Calendeer revised $token"
+                else -> "Calendeer exception $token"
+            }
+            val row = app.contentResolver.query(Events.CONTENT_URI, arrayOf(Events._ID, Events.TITLE, Events.DIRTY),
+                "${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID}=? AND ${Events.ORIGINAL_INSTANCE_TIME}=? AND ${Events.DELETED}=0",
+                arrayOf(calendar.toString(), parent.toString(), slot.toEpochMilli().toString()), null)?.use {
                 check(it.count == 1 && it.moveToFirst()) { "Exactly one matching editor exception required" }
+                check(it.getString(1) == expectedTitle && (phase == "CHILD" || it.getString(2) == "0"))
                 it.getLong(0)
             } ?: error("Calendar Provider unavailable")
-            if (!prefs.contains("capture")) check(prefs.edit().putLong("child", row)
-                .putString("capture", Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()).commit())
-            check(prefs.getLong("child", -1) == row)
-            if (phase == "VERIFY_WORKER") {
+            val childKey = if (sibling) "sibling" else "child"
+            if (!prefs.contains(childKey) && !repeat) check(prefs.edit().putLong(childKey, row)
+                .putString(if (sibling) "sibling-capture" else "capture",
+                    Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()).commit())
+            check(prefs.getLong(childKey, -1) == row)
+            if (repeat) {
+                check(worker && current())
+                val original = EventId(requireNotNull(prefs.getString("$childKey-event", null)))
+                val otherKey = if (sibling) "child" else "sibling"
+                val other = EventId(requireNotNull(prefs.getString("$otherKey-event", null)))
+                val otherRevision = if (sibling) "child-updated-revision" else "sibling-revision"
+                val otherTitle = if (sibling) "Calendeer revised $token" else "Calendeer sibling $token"
+                val updates = ProtonAuthentication.personalUpdates(app)
+                TitleUpdateAttemptStore(app).use { shared ->
+                    val idArgs = arrayOf(target.account.value, target.calendar.value, target.generation.toString(), original.value)
+                    val update = shared.readableDatabase.rawQuery("SELECT mutation FROM personal_update_attempts " +
+                        "WHERE account=? AND calendar=? AND generation=? AND event=? LIMIT 2", idArgs).use {
+                        check(it.count == 1 && it.moveToFirst()) { "Exactly one UPDATE must name the enrolled child" }
+                        MutationId(it.getString(0))
+                    }
+                    val journal = shared.personalJournal
+                    val admit: (CalendarScope) -> Boolean = { it == target && current() }
+                    val record = checkNotNull(journal.read(target, update, admit))
+                    val completion = checkNotNull(journal.readCompletion(target, update, admit))
+                    val intent = record.preparation.intent
+                    val profile = checkNotNull(intent.detachedProfile)
+                    check(record.format == updates.detachedUpdateFormat && record.state == PersonalUpdateAttemptState.OUTCOME_UNKNOWN &&
+                        original != other && record.eventId == original && hash(intent.base.revision.value) == prefs.getString("$childKey-revision", null) &&
+                        profile.master.eventId == event && hash(profile.master.revision.value) == prefs.getString("revision", null) &&
+                        profile.siblings.single().eventId == other && hash(profile.siblings.single().revision.value) == prefs.getString(otherRevision, null) &&
+                        profile.siblings.single().content.title == otherTitle &&
+                        intent.content == intent.base.content.copy(title = expectedTitle) && intent.content.recurrence?.original == RecurrencePoint.Timed(slot))
+                    val observed = updates.inspect(record, journal, admit) as? PersonalUpdateSubmissionObservation.Verified
+                        ?: error("Signed updated child and its complete family remain unverified")
+                    check(observed.event == completion.result.event && observed.event.eventId == original &&
+                        completion.result.record == record.copy(protectedEvidence = null) && completion.receipt.matches(completion.result))
+                    val native = checkNotNull(projection.inspectOwnedEvent(target, original, observed.event.revision))
+                    check(native.eventRow == row && native.calendarRow == calendar)
+                    val key = "$childKey-updated-revision"
+                    val revision = hash(observed.event.revision.value)
+                    if (prefs.contains(key)) check(prefs.getString(key, null) == revision)
+                    else check(prefs.edit().putString(key, revision).commit())
+                }
+            }
+            if (phase == "VERIFY_WORKER" || phase == "VERIFY_SIBLING") {
                 check(worker && current())
                 val work = SystemCreateWorkStore(app).use { checkNotNull(it.read(target, row)) }
                 check(work.status == SystemCreateWorkStatus.COMPLETE) { "Automatic worker has not completed" }
@@ -176,7 +227,7 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
                 val edit = checkNotNull(reserved.intent.occurrence)
                 check(reserved.isOccurrence && reserved.attempt == work.attempt && reserved.intent.reservation.id == work.captureId &&
                     edit.master.eventId == event && hash(edit.master.revision.value) == prefs.getString("revision", null) &&
-                    edit.original == RecurrencePoint.Timed(slot) && edit.content.title == "Calendeer exception $token")
+                    edit.original == RecurrencePoint.Timed(slot) && edit.content.title == expectedTitle)
                 val record = CreateAttemptStore(app).use { checkNotNull(it.read(target, work.attempt)) }
                 check(record.state == CreateAttemptState.OUTCOME_UNKNOWN && record.format == port.occurrenceSubmissionFormat)
                 val observed = port.inspectCaptured(record, reserved.draft) as? CreateSubmissionObservation.Verified
@@ -188,6 +239,22 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
                     check(role.state == CapturedCreateHandoffState.RELEASED && role.frame.base == observed.event &&
                         role.frame.occurrenceMaster == edit.master && observed.event.eventId != event)
                 }
+                if (sibling) {
+                    val first = EventId(requireNotNull(prefs.getString("child-event", null)))
+                    check(first != observed.event.eventId && first != event)
+                    val remote = ProtonAuthentication.events(app)
+                    val before = checkNotNull(remote.decodeEvent(remote.receiveEvent(target, first)).change)
+                    check(before.eventId == first && hash(before.revision.value) == prefs.getString("child-revision", null) &&
+                        before.content.title == "Calendeer exception $token" &&
+                        before.content.recurrence?.original == RecurrencePoint.Timed(start.plus(1, ChronoUnit.DAYS)))
+                }
+                val key = "$childKey-event"
+                val revisionKey = "$childKey-revision"
+                if (prefs.contains(key)) {
+                    check(prefs.getString(key, null) == observed.event.eventId.value &&
+                        prefs.getString(revisionKey, null) == hash(observed.event.revision.value))
+                } else check(prefs.edit().putString(key, observed.event.eventId.value)
+                    .putString(revisionKey, hash(observed.event.revision.value)).commit())
             }
         }
     }

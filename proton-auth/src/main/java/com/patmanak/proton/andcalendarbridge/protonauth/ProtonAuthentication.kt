@@ -32,7 +32,7 @@ object ProtonAuthentication {
         shared(context).matchesIdentityHash(account, expectedHash)
 
     internal fun shared(context: Context): SerializedAuthenticationPort = instance ?: synchronized(this) {
-        instance ?: SerializedAuthenticationPort(context.applicationContext, verification)
+        instance ?: SerializedAuthenticationPort(context.applicationContext, verification, enableDetachedEdits = true)
             .also { instance = it }
     }
 }

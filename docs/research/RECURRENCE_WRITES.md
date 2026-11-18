@@ -148,9 +148,12 @@ capsule profiles remain unchanged. Series handoff and historical recovery use th
 contextual transfer checks preserve the simple-edit refusal and hold unsupported
 local changes. The Proton v4 capability and worker route now enable this subset;
 profile selection precedes reservation and UNKNOWN never resends. Whole finite
-DAILY masters without exceptions use personal-series-v3. Editing one generated
-occurrence uses the [first-exception worker](OCCURRENCE_WRITES.md#first-detached-occurrence-qualification).
-Editing an existing exception, other rules, recurring deletion and guests remain held.
+DAILY masters without exceptions use personal-series-v3. Editing a generated
+date creates a detached event. Editing that same date again updates the existing
+event. Both paths qualify the master and the other exceptions before sending.
+See [individual occurrence writes](OCCURRENCE_WRITES.md#further-edits-in-the-same-series)
+for eligibility and recovery. Other rules and series with guests remain outside
+this editing profile.
 
 
 ## Implemented finite master edits
