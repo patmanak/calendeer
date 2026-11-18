@@ -31,6 +31,9 @@ internal class ImportCoordinatorEditAccess(
         val event = intent.base.eventId
         val hold = access.read { capturedRawHold(target) }
         if (hold.scopeBlocked || (role == null && hold.holds(event))) return false
+        val detached = intent.detachedProfile
+        if (detached != null && (!personal || role?.frame?.occurrenceMaster != detached.master ||
+                access.read { store.detachedEditProfile(target, intent.base, verifiedSeries) } != detached)) return false
         val content = if (role == null) access.read {
             if (personal && intent.seriesProfile != null) {
                 // Historical attempts preserve remote identity, not permission to adopt a native organizer label.
@@ -46,9 +49,9 @@ internal class ImportCoordinatorEditAccess(
             else projection.captureOwnedSimpleEdit(target, intent.base)
         }?.content else {
             if (!access.read { currentSystemTitleHandoff(role, intent, access::active) }) return false
-            val observed = access.read { projection.captureCapturedHandoffCurrent(role.frame) }
-                as? CapturedHandoffCurrentObservation.Supported
-            observed?.snapshot?.takeIf { it.frame == role.frame && !it.deleted }?.content
+            val snapshot = if (detached != null) access.read { projection.captureDetachedHandoffCurrent(role.frame, detached) }
+                else (access.read { projection.captureCapturedHandoffCurrent(role.frame) } as? CapturedHandoffCurrentObservation.Supported)?.snapshot
+            snapshot?.takeIf { it.frame == role.frame && !it.deleted }?.content
         }
         return content == intent.content && access.read { store.capturedHandoff(target, event) } == role
     }

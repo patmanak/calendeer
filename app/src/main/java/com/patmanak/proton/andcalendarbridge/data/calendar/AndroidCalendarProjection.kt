@@ -47,6 +47,7 @@ import com.patmanak.proton.andcalendarbridge.sync.CapturedCreateCleanWitness
 import com.patmanak.proton.andcalendarbridge.sync.CapturedCreateHandoffFrame
 import com.patmanak.proton.andcalendarbridge.sync.CapturedHandoffCleanWitness
 import com.patmanak.proton.andcalendarbridge.sync.CapturedHandoffCurrent
+import com.patmanak.proton.andcalendarbridge.sync.DetachedEditProfile
 import com.patmanak.proton.andcalendarbridge.sync.CapturedHandoffCurrentObservation
 import com.patmanak.proton.andcalendarbridge.sync.CapturedHandoffProjection
 import com.patmanak.proton.andcalendarbridge.sync.AppliedCapturedHandoffProjection
@@ -167,6 +168,7 @@ class AndroidCalendarProjection(context: Context,
         val caller = currentCoroutineContext()
         caller.ensureActive()
         val frozen = receipt.snapshot()
+        if (frozen.isDetached) return inspectPersonalUpdateAcknowledgement(frozen) ?: acknowledgePersonalUpdate(frozen)
         val recipe = NativeEditAcknowledgement.personal(frozen) { caller.ensureActive() }
         return nativeEditAcknowledgementOperation(recipe) {
             if (inspectNativeEditAcknowledgement(recipe) || acknowledgeNativeEdit(recipe))
@@ -177,6 +179,10 @@ class AndroidCalendarProjection(context: Context,
         val caller = currentCoroutineContext()
         caller.ensureActive()
         val frozen = receipt.snapshot()
+        if (frozen.isDetached) {
+            val frame = frozen.handoff ?: return null
+            return transferredOccurrenceEdit(frame, frozen)?.let { AppliedPersonalUpdateAcknowledgement(frozen) }
+        }
         val recipe = NativeEditAcknowledgement.personal(frozen) { caller.ensureActive() }
         return nativeEditAcknowledgementOperation(recipe) {
             if (acknowledgeNativeEdit(recipe)) AppliedPersonalUpdateAcknowledgement(frozen) else null
@@ -278,7 +284,7 @@ class AndroidCalendarProjection(context: Context,
 
     private fun inspectNativeEditAcknowledgement(receipt: NativeEditAcknowledgement): Boolean {
         receipt.handoff?.let { frame ->
-            return inspectCapturedHistory(frame.receipt.acknowledgement, receipt.projection, receipt.checkActive)
+            return inspectCapturedHistory(frame.receipt.acknowledgement, receipt.projection, receipt.checkActive, frame.occurrenceMaster)
         }
         return inspectOrdinaryAcknowledgement(receipt.intent.scope, receipt.intent.base.eventId,
             receipt.projection.change.revision, receiptMarker(receipt.projection), receipt.checkActive,
@@ -639,6 +645,14 @@ class AndroidCalendarProjection(context: Context,
     override suspend fun inspectCapturedHandoffBase(frame: CapturedCreateHandoffFrame) = inspectCapturedHandoffBaseInternal(frame)
 
     override suspend fun captureCapturedHandoffCurrent(frame: CapturedCreateHandoffFrame) = captureCapturedHandoffCurrentInternal(frame)
+    override suspend fun captureDetachedHandoffCurrent(frame: CapturedCreateHandoffFrame, family: DetachedEditProfile) =
+        transferredOccurrenceEdit(frame, family = family)
+    override suspend fun restoreDetachedEditor(frame: CapturedCreateHandoffFrame): Boolean {
+        val ack = frame.receipt.acknowledgement
+        val intent = ack.baseline.occurrenceIntent ?: return false
+        return applyOccurrenceReceipt(OccurrenceNativeReceipt(OccurrenceReceiptAction.RESTORE_EDITOR,
+            intent, ack.baseline.receipt, ack, frame))
+    }
 
     override suspend fun applyCapturedHandoffProjection(plan: CapturedHandoffProjection) = applyCapturedHandoffProjectionInternal(plan)
 

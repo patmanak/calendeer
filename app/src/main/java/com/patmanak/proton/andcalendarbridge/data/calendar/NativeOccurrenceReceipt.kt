@@ -9,11 +9,12 @@ import com.patmanak.proton.andcalendarbridge.data.calendar.AndroidCalendarProjec
 import com.patmanak.proton.andcalendarbridge.data.calendar.AndroidCalendarProjection.Companion.digest
 
 /** All operations use the same stamped-row, parent, slot, reminder and family assertion batch. */
-enum class OccurrenceReceiptAction { ATTACH, INSPECT_ATTACHMENT, ACKNOWLEDGE, INSPECT_ACKNOWLEDGEMENT, INSPECT_CLEAN, PROJECT }
+enum class OccurrenceReceiptAction { ATTACH, INSPECT_ATTACHMENT, ACKNOWLEDGE, INSPECT_ACKNOWLEDGEMENT, INSPECT_CLEAN, PROJECT, READ_EDIT, ACK_EDIT, RESTORE_EDITOR }
 
 class OccurrenceNativeReceipt(val action: OccurrenceReceiptAction, val intent: LocalCreateIntent,
     val attachment: CapturedCreateAttachmentReceipt, val acknowledgement: CapturedCreateAcknowledgementReceipt? = null,
-    val frame: CapturedCreateHandoffFrame? = null, val projection: CapturedHandoffProjection? = null) {
+    val frame: CapturedCreateHandoffFrame? = null, val projection: CapturedHandoffProjection? = null,
+    val edit: PersonalUpdateAcknowledgementReceipt? = null, val family: DetachedEditProfile? = edit?.intent?.detachedProfile) {
     init {
         require(attachment.binding.identity.matchesOccurrence(intent))
         require(attachment.binding.eventId != intent.occurrence!!.master.eventId)
@@ -21,7 +22,14 @@ class OccurrenceNativeReceipt(val action: OccurrenceReceiptAction, val intent: L
         if (acknowledgement != null) require(acknowledgement.baseline.receipt == attachment &&
             acknowledgement.baseline.occurrenceIntent == intent)
         if (frame != null) require(frame.receipt.acknowledgement == acknowledgement &&
-            (action == OccurrenceReceiptAction.INSPECT_CLEAN || action == OccurrenceReceiptAction.PROJECT))
+            action in setOf(OccurrenceReceiptAction.INSPECT_CLEAN, OccurrenceReceiptAction.PROJECT,
+                OccurrenceReceiptAction.READ_EDIT, OccurrenceReceiptAction.ACK_EDIT, OccurrenceReceiptAction.RESTORE_EDITOR))
+        if (action in setOf(OccurrenceReceiptAction.READ_EDIT, OccurrenceReceiptAction.ACK_EDIT,
+                OccurrenceReceiptAction.RESTORE_EDITOR)) require(frame != null)
+        require((action == OccurrenceReceiptAction.ACK_EDIT) == (edit != null))
+        if (edit != null) require(edit.isDetached && edit.handoff == frame && edit.intent.base == frame!!.base &&
+            edit.intent.detachedProfile == family)
+        if (family != null) require(family.master == frame?.occurrenceMaster)
         require((action == OccurrenceReceiptAction.PROJECT) == (projection != null))
         if (projection != null) require(projection.frame == frame)
     }
@@ -44,6 +52,9 @@ internal fun AndroidCalendarProjection.occurrenceMetadataWrite(step: OccurrenceN
         put(Events.SYNC_DATA7, capturedAcknowledgementMarker(requireNotNull(step.acknowledgement)))
         put(Events.DIRTY, 0)
     }
+    OccurrenceReceiptAction.ACK_EDIT -> NativeEditAcknowledgement.personal(requireNotNull(step.edit)) {}.let { recipe ->
+        recipe.values(receiptMarker(recipe.projection))
+    }
     else -> null
 }
 
@@ -65,16 +76,13 @@ internal fun AndroidCalendarProjection.occurrenceHistoryAssertions(intent: Local
         it.getLong(0)
     } ?: return null
     if (parent == child) return null
+    val family = occurrenceFamilyChecks(uri, calendar, parent, series, master, child, occurrence.original) ?: return null
     return listOf(
         ContentProviderOperation.newAssertQuery(uri).withSelection(parentWhere, parentArgs)
             .withValue(Events._ID, parent).withValue(Events._SYNC_ID, series).withValue(Events.SYNC_DATA4, remote)
             .withValue(Events.SYNC_DATA1, OWNER_MARKER).withValue(Events.SYNC_DATA2, digest("revision-v1", master.revision.value))
             .withExpectedCount(1).build(),
-        ContentProviderOperation.newAssertQuery(uri).withSelection("${Events.ORIGINAL_ID}=? OR (${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_SYNC_ID}=?)",
-            arrayOf(parent.toString(), calendar.toString(), series)).withValue(Events._ID, child).withValue(Events.CALENDAR_ID, calendar)
-            .withValue(Events.ORIGINAL_ID, parent).withValue(Events.ORIGINAL_INSTANCE_TIME, recurrenceInstant(occurrence.original))
-            .withValue(Events.ORIGINAL_ALL_DAY, if (occurrence.original is RecurrencePoint.AllDay) 1 else 0).withExpectedCount(1).build(),
         ContentProviderOperation.newAssertQuery(uri).withSelection("${Events._ID}=? AND (${Events.ORIGINAL_SYNC_ID} IS NULL OR ${Events.ORIGINAL_SYNC_ID}=?)",
             arrayOf(child.toString(), series)).withExpectedCount(1).build()
-    )
+    ) + family
 }

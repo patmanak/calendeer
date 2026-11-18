@@ -115,6 +115,18 @@ class OccurrenceEditProviderDeviceTest {
         }
     }
 
+    @Test fun anotherGeneratedDateCanBeEditedBesideAnOwnedException() = fixture {
+        val existing = base.copy(eventId = EventId("other-date"), content = base.content.copy(title = "Prior edit",
+            recurrence = EventRecurrence(base.content.recurrence!!.uid, original = RecurrencePoint.Timed(start))))
+        projection.apply(ProjectionIntent(scope, existing))
+        val before = rows()
+        assertNotNull(projection.captureOwnedOccurrenceEdit(scope, base, child))
+        assertEquals(before, rows())
+        val sibling = before.keys.single { it != parent && it != child }
+        change(sibling, Events.ORIGINAL_INSTANCE_TIME, start.plusSeconds(86400).toEpochMilli())
+        assertNull(projection.captureOwnedOccurrenceEdit(scope, base, child))
+    }
+
     @Test fun wrongSlotDirtyParentAdditionalChildAndUnsupportedNativeFieldsStayUntouched() {
         for (variant in 0..10) fixture {
             when (variant) {

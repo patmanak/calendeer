@@ -23,18 +23,23 @@ data class OwnedOccurrenceEditSnapshot(val masterRow: Long, val eventRow: Long, 
     override fun toString() = "OwnedOccurrenceEditSnapshot(REDACTED)"
 }
 
+private class NativeOccurrenceReading(val master: Long, val child: Long, val content: EventContent,
+    val candidate: OccurrenceEditCandidate?) {
+    fun capture() = candidate?.let { OwnedOccurrenceEditSnapshot(master, child, it) }
+}
+
 internal suspend fun AndroidCalendarProjection.readOccurrenceEdit(scope: CalendarScope,
     master: RemoteChange.Upsert, childRow: Long): OwnedOccurrenceEditSnapshot? {
     // Freeze caller-owned lists before the first suspension. This grants no remote authority.
     val frozen = try { OccurrenceEditCandidate.freezeMaster(master) }
         catch (_: IllegalArgumentException) { return null }
         catch (_: java.nio.charset.CharacterCodingException) { return null }
-    return operation { observeOccurrence(scope, frozen, childRow) }
+    return operation { observeOccurrence(scope, frozen, childRow)?.capture() }
 }
 
 private fun AndroidCalendarProjection.observeOccurrence(scope: CalendarScope, master: RemoteChange.Upsert,
     childRow: Long, intent: LocalCreateIntent? = null, first: Boolean = false, checkActive: () -> Unit = {},
-    step: OccurrenceNativeReceipt? = null): OwnedOccurrenceEditSnapshot? {
+    step: OccurrenceNativeReceipt? = null): NativeOccurrenceReading? {
     if (childRow <= 0) return null
     val account = accountFor(scope.account)
     val calendar = calendarRow(scope, account) ?: return null
@@ -59,7 +64,8 @@ private fun AndroidCalendarProjection.observeOccurrence(scope: CalendarScope, ma
     val marker = intent?.let { occurrenceMarker(it) }
     val expectedSync = step?.let { occurrenceExpectedMetadata(it) } ?: ContentValues()
     if (marker != null && !first) expectedSync.put(Events.SYNC_DATA5, marker)
-    val clean = step?.action == OccurrenceReceiptAction.INSPECT_CLEAN || step?.action == OccurrenceReceiptAction.PROJECT
+    val clean = step?.action in setOf(OccurrenceReceiptAction.INSPECT_CLEAN, OccurrenceReceiptAction.PROJECT,
+        OccurrenceReceiptAction.RESTORE_EDITOR)
     val expectedContent = step?.frame?.base?.content ?: intent?.occurrence?.content
     val childStyle = NativeColorStyle.read(child.getAsString(Events.SYNC_DATA3)) ?: return null
     if (childStyle.proof != expectedSync.getAsString(Events.SYNC_DATA3) || (childStyle.masked && !clean)) return null
@@ -109,18 +115,24 @@ private fun AndroidCalendarProjection.observeOccurrence(scope: CalendarScope, ma
         parent.getAsInteger(Events.HAS_ALARM) != if (parentAlerts.reminders.isEmpty()) 0 else 1) return null
     val childAlerts = personalMetadata.captureReminders(account, childRow, personal) ?: return null
     if (child.getAsInteger(Events.HAS_ALARM) != if (childAlerts.reminders.isEmpty()) 0 else 1) return null
-    val candidate = try { OccurrenceEditCandidate(intent?.occurrence?.master ?: master, original, personal.copy(details = EventDetails(childAlerts.reminders))) }
+    val replacement = personal.copy(details = EventDetails(childAlerts.reminders))
+    val readingEdit = step?.action in setOf(OccurrenceReceiptAction.READ_EDIT, OccurrenceReceiptAction.ACK_EDIT)
+    val candidate = try { when {
+        readingEdit -> null
+        step?.frame != null -> OccurrenceEditCandidate.observeExisting(requireNotNull(intent?.occurrence).master, original, replacement)
+        else -> OccurrenceEditCandidate(intent?.occurrence?.master ?: master, original, replacement)
+    } }
         catch (_: IllegalArgumentException) { return null }
-    if (intent != null && (intent.occurrence?.original != original || candidate.content != expectedContent)) return null
-    val familyWhere = "${Events.ORIGINAL_ID}=? OR (${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_SYNC_ID}=?)"
-    val familyArgs = arrayOf(parentId.toString(), calendar.toString(), series)
-    val family = row(familyWhere, familyArgs) ?: return null
-    if (family.getAsLong(Events._ID) != childRow || family.getAsLong(Events.CALENDAR_ID) != calendar) return null
+    val content = candidate?.content ?: replacement.copy(recurrence = EventRecurrence(master.content.recurrence!!.uid, original = original))
+    if (intent != null && (intent.occurrence?.original != original || (!readingEdit && content != expectedContent))) return null
+    if (step?.edit != null && content != step.edit.intent.content) return null
+    val expectedSiblings = step?.family?.siblings?.associateBy { eventIdentityKey(scope, it.eventId) }
+    val family = occurrenceFamilyChecks(uri, calendar, parentId, series, master, childRow, original, expectedSiblings) ?: return null
     val checks = arrayListOf(assertion(syncUri(Calendars.CONTENT_URI, account), calendarSelection(scope, account), calendar),
         ContentProviderOperation.newAssertQuery(uri).withSelection(masterWhere, masterArgs).withValues(parent).withExpectedCount(1).build(),
-        ContentProviderOperation.newAssertQuery(uri).withSelection(childWhere, childArgs).withValues(child).withExpectedCount(1).build(),
-        ContentProviderOperation.newAssertQuery(uri).withSelection(familyWhere, familyArgs).withValue(Events._ID, childRow).withExpectedCount(1).build())
-    val expected = mutableListOf(1, 1, 1, 1)
+        ContentProviderOperation.newAssertQuery(uri).withSelection(childWhere, childArgs).withValues(child).withExpectedCount(1).build())
+    checks.addAll(family)
+    val expected = MutableList(checks.size) { 1 }
     if (marker != null) {
         checks += ContentProviderOperation.newAssertQuery(uri).withSelection("${Events.CALENDAR_ID}=? AND ${Events.SYNC_DATA5}=?",
             arrayOf(calendar.toString(), marker)).withExpectedCount(if (first) 0 else 1).build()
@@ -150,13 +162,28 @@ private fun AndroidCalendarProjection.observeOccurrence(scope: CalendarScope, ma
         if (count == 1) remoteAssertion.withValue(Events._ID, childRow)
         checks += remoteAssertion.withExpectedCount(count).build()
         expected += count
-        occurrenceMetadataWrite(step)?.let { update ->
-            checks += ContentProviderOperation.newUpdate(uri).withSelection(childWhere, childArgs).withValues(update).withExpectedCount(1).build()
+        val editorAction = step.action in setOf(OccurrenceReceiptAction.PROJECT, OccurrenceReceiptAction.RESTORE_EDITOR,
+            OccurrenceReceiptAction.ACKNOWLEDGE)
+        val editor = editorAction && master.qualifiedSeriesEditor() &&
+            parent.getAsString(Events.ORGANIZER) == account.name && parent.getAsInteger(Events.IS_ORGANIZER) == 1 &&
+            assertEditableOccurrenceCalendar(account, calendar, checks, expected)
+        if (step.action == OccurrenceReceiptAction.RESTORE_EDITOR && !editor) return null
+        val metadata = occurrenceMetadataWrite(step) ?: ContentValues()
+        if (editor && step.projection == null && child[Events.ORGANIZER] == null) {
+            metadata.put(Events.ORGANIZER, account.name)
+            metadata.put(Events.IS_ORGANIZER, 1)
+        }
+        if (metadata.size() > 0) {
+            checks += ContentProviderOperation.newUpdate(uri).withSelection(childWhere, childArgs).withValues(metadata).withExpectedCount(1).build()
             expected += 1
         }
         step.projection?.let { plan ->
             val change = plan.receipt.change
             val update = eventValues(change, account).apply {
+                if (editor) {
+                    put(Events.ORGANIZER, account.name)
+                    put(Events.IS_ORGANIZER, 1)
+                }
                 put(Events.ORIGINAL_ID, parentId)
                 put(Events.ORIGINAL_SYNC_ID, series)
                 put(Events.SYNC_DATA2, digest("revision-v1", change.revision.value))
@@ -171,7 +198,7 @@ private fun AndroidCalendarProjection.observeOccurrence(scope: CalendarScope, ma
         expected += 1
     }
     val next = step?.projection?.receipt?.change?.content
-    if (next != null && next.details != candidate.content.details) {
+    if (next != null && next.details != content.details) {
         replaceDetails(checks, account, childRow, checks.lastIndex, next)
         checkActive(); requirePermissions()
         val results = checkedBatch(checks)
@@ -182,7 +209,22 @@ private fun AndroidCalendarProjection.observeOccurrence(scope: CalendarScope, ma
         checkActive(); requirePermissions(); capturedBatch(checks, expected.toIntArray())
     }
     checkActive(); requirePermissions()
-    return OwnedOccurrenceEditSnapshot(parentId, childRow, candidate)
+    return NativeOccurrenceReading(parentId, childRow, content, candidate)
+}
+
+private fun AndroidCalendarProjection.assertEditableOccurrenceCalendar(account: android.accounts.Account, calendar: Long,
+    checks: MutableList<ContentProviderOperation>, expected: MutableList<Int>): Boolean {
+    val uri = syncUri(Calendars.CONTENT_URI, account)
+    val where = "${Calendars._ID}=? AND ${Calendars.CALENDAR_ACCESS_LEVEL}=?"
+    val args = arrayOf(calendar.toString(), Calendars.CAL_ACCESS_EDITOR.toString())
+    requirePermissions()
+    val editable = resolver.query(uri, arrayOf(Calendars._ID), where, args, null)?.use { it.count == 1 }
+        ?: fail(CalendarProjectionFailure.PROVIDER_UNAVAILABLE)
+    if (editable) {
+        checks += ContentProviderOperation.newAssertQuery(uri).withSelection(where, args).withExpectedCount(1).build()
+        expected += 1
+    }
+    return editable
 }
 
 internal fun AndroidCalendarProjection.occurrenceMarker(intent: LocalCreateIntent) =
@@ -190,7 +232,21 @@ internal fun AndroidCalendarProjection.occurrenceMarker(intent: LocalCreateInten
 
 /** A previously consumed reservation can inspect only the exact marker, never a row hint. */
 internal suspend fun AndroidCalendarProjection.stampOccurrenceIdentity(intent: LocalCreateIntent, firstRow: Long?,
-    step: OccurrenceNativeReceipt? = null): OwnedOccurrenceEditSnapshot? {
+    step: OccurrenceNativeReceipt? = null): OwnedOccurrenceEditSnapshot? =
+    readMarkedOccurrence(intent, firstRow, step)?.capture()
+
+internal suspend fun AndroidCalendarProjection.transferredOccurrenceEdit(frame: CapturedCreateHandoffFrame,
+    receipt: PersonalUpdateAcknowledgementReceipt? = null, family: DetachedEditProfile? = receipt?.intent?.detachedProfile): CapturedHandoffCurrent? {
+    val ack = frame.receipt.acknowledgement
+    val intent = ack.baseline.occurrenceIntent ?: return null
+    val step = OccurrenceNativeReceipt(if (receipt == null) OccurrenceReceiptAction.READ_EDIT else OccurrenceReceiptAction.ACK_EDIT,
+        intent, ack.baseline.receipt, ack, frame, edit = receipt, family = family)
+    val reading = readMarkedOccurrence(intent, null, step) ?: return null
+    return CapturedHandoffCurrent(frame, reading.content, false)
+}
+
+private suspend fun AndroidCalendarProjection.readMarkedOccurrence(intent: LocalCreateIntent, firstRow: Long?,
+    step: OccurrenceNativeReceipt?): NativeOccurrenceReading? {
     val caller = currentCoroutineContext()
     caller.ensureActive()
     val candidate = intent.occurrence ?: return null

@@ -453,7 +453,7 @@ internal class ImportCoordinatorCapturedCreates(
             val intent = original.occurrenceIntent
             if (intent != null && ((!receiving && !systemCreatesEnabled(frame.scope)) || submission.reservation.intent != intent ||
                     captures.readOccurrenceContext(frame.scope, identity.localId) != intent ||
-                    !store.matchesOccurrenceSource(intent, if (receiving) frame.occurrenceMaster else intent.occurrence?.master, pendingMaster))) return false
+                    !store.matchesOccurrenceSource(intent, frame.occurrenceMaster, pendingMaster))) return false
             val canonical = capturedCreateExpectation(submission, remote as? CalendarCreateSubmissionPort) ?: return false
             return CapturedCreateDispatchIdentity.of(submission) == identity &&
                 canonical == original.change.content && captures.readSubmission(frame.scope, identity.localId) == submission &&
@@ -464,7 +464,7 @@ internal class ImportCoordinatorCapturedCreates(
     }
 
 
-    /** Explicit offline series capture only. It grants no preparation or sending capability. */
+    /** Capture a recurring edit offline. Automatic discovery may revisit a released detached child. */
     suspend fun captureHandoffSeriesEdit(target: CalendarScope, localId: LocalEventId, id: MutationId,
         attempt: MutationId, mutation: MutationId? = null,
         beforeNewOwner: suspend () -> Unit = {}): CapturedCreateReconciliationResult = mutex.withLock {

@@ -63,19 +63,24 @@ class CoordinatorSystemPersonalOperations(
             requiredIntent = source.intent
             if (!active()) return false
             val series = source.intent.seriesProfile != null
+            val detached = source.intent.detachedProfile != null
             val prepared = source.preparation ?: run {
                 if (series && (capsules.seriesFormat == null || submissions.seriesUpdateFormat == null)) return false
+                if (detached && (capsules.detachedFormat == null || submissions.detachedUpdateFormat == null)) return false
                 val fresh = checked {
-                    if (series) capsules.prepareSeries(source.intent, timestamp, lease)
+                    if (detached) capsules.prepareDetached(source.intent, timestamp, lease)
+                    else if (series) capsules.prepareSeries(source.intent, timestamp, lease)
                     else capsules.preparePersonal(source.intent, timestamp, lease)
                 } ?: return false
                 if (!active() || fresh.intent != source.intent || fresh.timestamp != timestamp || fresh.isSeries != series ||
-                    (series && fresh.format != capsules.seriesFormat)) return false
+                    (series && fresh.format != capsules.seriesFormat) || fresh.isDetached != detached ||
+                    (detached && fresh.format != capsules.detachedFormat)) return false
                 checked { owners.retain(fresh, lease) } ?: return false
             }
             if (!active() || prepared.intent != source.intent || prepared.isSeries != series ||
                 !checked { owners.qualify(prepared, lease) }) return false
-            val format = (if (prepared.isSeries) submissions.seriesUpdateFormat else submissions.personalUpdateFormat) ?: return false
+            val format = (if (prepared.isDetached) submissions.detachedUpdateFormat else if (prepared.isSeries)
+                submissions.seriesUpdateFormat else submissions.personalUpdateFormat) ?: return false
             val id = PersonalUpdateAttemptIdentity.requestId(prepared, format)
             val existing = checked { journal.read(scope, id, lease) }
             if (!active()) return false

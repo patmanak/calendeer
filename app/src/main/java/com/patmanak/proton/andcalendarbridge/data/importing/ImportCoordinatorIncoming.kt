@@ -175,6 +175,11 @@ internal class ImportCoordinatorIncoming(
                 store.requeueAll(calendarScope)
                 check(providerIds.edit().putLong(providerKey, providerId).commit())
             }
+            if (createsMode) continuation = projectionWork.restoreDetachedEditors(calendarScope, providerIds,
+                "detached-editor-v1/$providerKey/${calendarScope.generation}/$providerId") {
+                authenticated() && generation() == expected && policyRevision() == accessPolicy &&
+                    hasCalendarPermissions() && systemCreatesEnabled(calendarScope)
+            }
             val allowNetwork = network && selection.nextAttempt <= System.currentTimeMillis()
             if (remote is ContentMappingRemote)
                 store.ensureMappingProfile(calendarScope, remote.contentMapping)

@@ -8,7 +8,7 @@ internal object PersonalEditConsent {
         texts: (CalendarScope) -> Boolean, times: (CalendarScope) -> Boolean,
         editable: (CalendarScope) -> Boolean): Boolean = try {
         val required = if (intent.seriesProfile != null) SeriesEditCandidate(intent).changedFields.map { PersonalEditField.valueOf(it.name) }
-            else PersonalEditCandidate(intent).requiredConsent
+            else if (intent.detachedProfile != null) DetachedEditCandidate(intent).changedFields else PersonalEditCandidate(intent).requiredConsent
         required.all { field -> when (field) {
             PersonalEditField.TITLE -> titles(intent.scope)
             PersonalEditField.TEXT -> texts(intent.scope)

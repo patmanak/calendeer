@@ -67,7 +67,8 @@ internal class ImportCoordinatorPersonalOwner(
             val accountEvidence = systemPersonalEvidenceAdmission(target)
             val lease = EditSubmissionLease(target, operation, accountEvidence, admitEvidence)
             val evidence = lease.evidence
-            fun currentFormat() = if (frozen.preparation.isSeries) port.seriesUpdateFormat else port.personalUpdateFormat
+            fun currentFormat() = if (frozen.preparation.isDetached) port.detachedUpdateFormat
+                else if (frozen.preparation.isSeries) port.seriesUpdateFormat else port.personalUpdateFormat
             try {
                 if (frozen.state != PersonalUpdateAttemptState.PREPARED || frozen.protectedEvidence != null ||
                     currentFormat() != frozen.format ||

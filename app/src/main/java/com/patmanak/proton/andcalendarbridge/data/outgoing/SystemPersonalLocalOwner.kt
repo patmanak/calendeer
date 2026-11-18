@@ -5,7 +5,7 @@ import com.patmanak.proton.andcalendarbridge.sync.*
 
 /** Fresh complete personal edits keep explicit simple/series profiles. Legacy routes stay frozen. */
 object SystemPersonalEditProfile {
-    fun freeze(intent: LocalEditIntent): LocalEditIntent = if (intent.seriesProfile != null)
+    fun freeze(intent: LocalEditIntent): LocalEditIntent = if (intent.detachedProfile != null) DetachedEditCandidate(intent).intent else if (intent.seriesProfile != null)
         SeriesEditCandidate(intent).intent else PersonalEditCandidate(intent).intent
     fun accepts(intent: LocalEditIntent): Boolean = try {
         val frozen = freeze(intent)

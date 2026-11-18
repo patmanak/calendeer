@@ -182,7 +182,7 @@ internal class CapturedCreateHandoff(
                 return CapturedCreateReconciliationResult.UNCHANGED
             }
             if (occurrence) {
-                // Subsequent local exception edits keep their native work until a distinct update is qualified.
+                // The generic path yields to recurring-edit capture. Its UPDATE has a separate durable identity.
                 if (!source(role.frame) || store.capturedHandoff(target, binding.eventId) != role || !available())
                     return CapturedCreateReconciliationResult.UNRESOLVED
                 store.waitCapturedHandoff(role.frame)
@@ -245,7 +245,8 @@ internal class CapturedCreateHandoff(
                 mutation == id || mutation == attempt || mutation?.value == localId.value)
                 return CapturedCreateReconciliationResult.UNRESOLVED
             val identity = CapturedCreateDispatchIdentity.of(submission)
-            if (identity.fingerprintVersion != 2) return CapturedCreateReconciliationResult.UNSUPPORTED
+            val detached = mutation == null && submission.reservation.isOccurrence && identity.fingerprintVersion == 3
+            if (!detached && identity.fingerprintVersion != 2) return CapturedCreateReconciliationResult.UNSUPPORTED
             val binding = journal.capturedBinding(identity) ?: return CapturedCreateReconciliationResult.UNRESOLVED
             val role = store.capturedHandoff(target, binding.eventId) ?: return CapturedCreateReconciliationResult.UNRESOLVED
             val frame = role.frame
@@ -256,20 +257,28 @@ internal class CapturedCreateHandoff(
                 store.capturedHandoffProjection(frame) != null) return CapturedCreateReconciliationResult.UNRESOLVED
             if (!available()) return CapturedCreateReconciliationResult.INACTIVE
             if (store.localDelete(target, binding.eventId) != null) return CapturedCreateReconciliationResult.UNRESOLVED
+            val family = if (detached) store.detachedEditProfile(target, frame.base)?.takeIf { it.master == frame.occurrenceMaster }
+                ?: return CapturedCreateReconciliationResult.UNRESOLVED else null
+            suspend fun observe(): CapturedHandoffCurrentObservation {
+                if (family == null) return projection.captureCapturedHandoffCurrent(frame)
+                return projection.captureDetachedHandoffCurrent(frame, family)?.let { CapturedHandoffCurrentObservation.Supported(it) }
+                    ?: CapturedHandoffCurrentObservation.Unsupported
+            }
             val retained = store.localEdit(target, binding.eventId)
             val owner = mutation ?: retained?.id ?: MutationId(java.util.UUID.randomUUID().toString())
             if (owner == id || owner == attempt || owner.value == localId.value)
                 return CapturedCreateReconciliationResult.UNRESOLVED
             if (retained != null) {
                 if (retained.id != owner || retained.base != frame.base || retained.format != frame.format ||
-                    retained.seriesProfile == null) return CapturedCreateReconciliationResult.UNRESOLVED
+                    (if (detached) retained.detachedProfile != family else retained.seriesProfile == null))
+                    return CapturedCreateReconciliationResult.UNRESOLVED
                 if (!source(frame) || store.capturedHandoff(target, binding.eventId) != role)
                     return CapturedCreateReconciliationResult.UNRESOLVED
                 if (!available()) return CapturedCreateReconciliationResult.INACTIVE
                 return if (retained.state == LocalEditState.CONFLICT) CapturedCreateReconciliationResult.CONFLICT
                     else CapturedCreateReconciliationResult.RETAINED
             }
-            val observed = projection.captureCapturedHandoffCurrent(frame)
+            val observed = observe()
             if (!available()) return CapturedCreateReconciliationResult.INACTIVE
             if (!source(frame) || store.capturedHandoff(target, binding.eventId) != role)
                 return CapturedCreateReconciliationResult.UNRESOLVED
@@ -303,16 +312,17 @@ internal class CapturedCreateHandoff(
                     store.capturedHandoffProjection(frame) != null || store.localEdit(target, binding.eventId) != null ||
                     store.localDelete(target, binding.eventId) != null) return CapturedCreateReconciliationResult.UNRESOLVED
                 if (!available()) return CapturedCreateReconciliationResult.INACTIVE
-                val second = projection.captureCapturedHandoffCurrent(frame) as? CapturedHandoffCurrentObservation.Supported
+                val second = observe() as? CapturedHandoffCurrentObservation.Supported
                 if (!available()) return CapturedCreateReconciliationResult.INACTIVE
                 if (second?.snapshot != snapshot || !source(frame) || store.capturedHandoff(target, binding.eventId) != role)
                     return CapturedCreateReconciliationResult.UNRESOLVED
                 if (!available()) return CapturedCreateReconciliationResult.INACTIVE
             }
-            val state = store.retainCapturedHandoffSeriesEdit(snapshot, owner)
+            val state = if (family != null) store.retainCapturedHandoffDetachedEdit(snapshot, owner, family)
+                else store.retainCapturedHandoffSeriesEdit(snapshot, owner)
             if (!available()) return CapturedCreateReconciliationResult.INACTIVE
             if (mutation == null) {
-                val after = projection.captureCapturedHandoffCurrent(frame) as? CapturedHandoffCurrentObservation.Supported
+                val after = observe() as? CapturedHandoffCurrentObservation.Supported
                 if (!available()) return CapturedCreateReconciliationResult.INACTIVE
                 if (after?.snapshot != snapshot || !source(frame) || store.capturedHandoff(target, binding.eventId) != role.copy(waiting = true) ||
                     store.capturedHandoffProjection(frame) != null)

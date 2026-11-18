@@ -13,13 +13,17 @@ internal suspend fun AndroidCalendarProjection.inspectCapturedHandoffBaseInterna
     return if (clean) CapturedHandoffCleanWitness(frame) else null
 }
 
-internal suspend fun AndroidCalendarProjection.captureCapturedHandoffCurrentInternal(frame: CapturedCreateHandoffFrame): CapturedHandoffCurrentObservation = operation {
-    val ack = frame.receipt.acknowledgement
-    when (val observed = captureCapturedCurrent(ack.baseline, expectedAck = ack, handoff = frame)) {
-        is CapturedNativeObservation.Supported -> CapturedHandoffCurrentObservation.Supported(
-            CapturedHandoffCurrent(frame, observed.snapshot.content, observed.snapshot.deleted))
-        CapturedNativeObservation.Unsupported -> CapturedHandoffCurrentObservation.Unsupported
-        CapturedNativeObservation.Unresolved -> CapturedHandoffCurrentObservation.Unresolved
+internal suspend fun AndroidCalendarProjection.captureCapturedHandoffCurrentInternal(frame: CapturedCreateHandoffFrame): CapturedHandoffCurrentObservation {
+    if (frame.occurrenceMaster != null) return transferredOccurrenceEdit(frame)?.let { CapturedHandoffCurrentObservation.Supported(it) }
+        ?: CapturedHandoffCurrentObservation.Unsupported
+    return operation {
+        val ack = frame.receipt.acknowledgement
+        when (val observed = captureCapturedCurrent(ack.baseline, expectedAck = ack, handoff = frame)) {
+            is CapturedNativeObservation.Supported -> CapturedHandoffCurrentObservation.Supported(
+                CapturedHandoffCurrent(frame, observed.snapshot.content, observed.snapshot.deleted))
+            CapturedNativeObservation.Unsupported -> CapturedHandoffCurrentObservation.Unsupported
+            CapturedNativeObservation.Unresolved -> CapturedHandoffCurrentObservation.Unresolved
+        }
     }
 }
 

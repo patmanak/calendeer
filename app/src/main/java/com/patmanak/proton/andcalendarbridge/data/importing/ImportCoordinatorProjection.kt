@@ -22,6 +22,32 @@ internal class ImportCoordinatorProjection(
     private val masterSource: suspend (CapturedCreateHandoffFrame, () -> Boolean) -> Boolean = { _, _ -> false },
 ) {
     class Pending : IllegalStateException("Captured creation reconciliation pending")
+
+    /** One bounded migration sweep per native calendar. Failed rows get another sweep on a later sync. */
+    suspend fun restoreDetachedEditors(target: CalendarScope, prefs: android.content.SharedPreferences,
+        key: String, active: () -> Boolean): Boolean {
+        if (prefs.getBoolean("$key/done", false) || !active()) return false
+        val after = prefs.getString("$key/after", null)?.let(::EventId)
+        val roles = store.capturedOccurrenceTransfers(target, after, 8)
+        val admission = projection.admitOperation
+        var retry = prefs.getBoolean("$key/retry", false)
+        try {
+            projection.admitOperation = { active() && admission() }
+            for (role in roles.values) {
+                if (!active()) return false
+                if (role.frame.occurrenceMaster?.personalSeriesEditorEligible != true) continue
+                if (role.waiting || !handoffSource(role.frame, active) || !active() ||
+                    !projection.restoreDetachedEditor(role.frame)) retry = true
+            }
+        } finally { projection.admitOperation = admission }
+        if (!active()) return false
+        val more = roles.size == 8
+        val edit = prefs.edit()
+        if (more) edit.putString("$key/after", roles.keys.last().value).putBoolean("$key/retry", retry)
+        else edit.remove("$key/after").remove("$key/retry").putBoolean("$key/done", !retry)
+        check(edit.commit())
+        return more
+    }
     suspend fun capturedRawHold(target: CalendarScope): CapturedProjectionHold {
         val provenance = try { store.capturedProvenanceEvents(target) }
         catch (_: IllegalArgumentException) { return CapturedProjectionHold(scopeBlocked = true) }

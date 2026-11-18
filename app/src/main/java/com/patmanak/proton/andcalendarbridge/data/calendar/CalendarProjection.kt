@@ -1,5 +1,8 @@
 package com.patmanak.proton.andcalendarbridge.data.calendar
 
+import com.patmanak.proton.andcalendarbridge.sync.DetachedEditProfile
+import com.patmanak.proton.andcalendarbridge.sync.CapturedHandoffCurrent
+
 import com.patmanak.proton.andcalendarbridge.sync.DeleteAcknowledgementReceipt
 import com.patmanak.proton.andcalendarbridge.sync.AppliedDeleteAcknowledgement
 import android.accounts.Account
@@ -92,6 +95,8 @@ interface CalendarProjection {
     suspend fun projectOccurrenceMaster(frame: CapturedCreateHandoffFrame, receipt: ProjectionReceipt,
         inspect: Boolean): AppliedProjectionWitness? = null
     /** Exact current dirty snapshot, including a present tombstone; no deletion from absence. */
+    suspend fun captureDetachedHandoffCurrent(frame: CapturedCreateHandoffFrame, family: DetachedEditProfile): CapturedHandoffCurrent? = null
+    suspend fun restoreDetachedEditor(frame: CapturedCreateHandoffFrame): Boolean = false
     suspend fun captureCapturedHandoffCurrent(frame: CapturedCreateHandoffFrame): CapturedHandoffCurrentObservation =
         CapturedHandoffCurrentObservation.Unresolved
     /** Conditional atomic update of the existing unique row. Never insert or erase origin markers. */

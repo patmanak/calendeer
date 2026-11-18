@@ -193,10 +193,14 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
             arrayOf(ImportPayloadCodec.key(scope), event.value)).use { it.moveToFirst() }
     }
 
-    internal suspend fun capturedOccurrenceTransfers(scope: CalendarScope): Map<EventId, CapturedCreateHandoffRecord> = access { db ->
+    internal suspend fun capturedOccurrenceTransfers(scope: CalendarScope, after: EventId? = null, limit: Int? = null): Map<EventId, CapturedCreateHandoffRecord> = access { db ->
         check(admitTransaction(scope))
+        require(limit == null || limit in 1..100)
+        val seek = if (after == null) "" else " AND h.event>?"
+        val page = if (limit == null) "" else " LIMIT ?"
+        val args = listOfNotNull(ImportPayloadCodec.key(scope), after?.value, limit?.toString()).toTypedArray()
         val ids = db.rawQuery("SELECT h.event FROM captured_create_handoffs h JOIN captured_create_bases b ON b.scope=h.scope AND b.event=h.event " +
-            "WHERE h.scope=? AND h.state='RELEASED' AND b.fingerprint_version=3", arrayOf(ImportPayloadCodec.key(scope))).use { rows ->
+            "WHERE h.scope=? AND h.state='RELEASED' AND b.fingerprint_version=3$seek ORDER BY h.event$page", args).use { rows ->
             buildList { while (rows.moveToNext()) add(EventId(rows.getString(0))) }
         }
         buildMap {
@@ -716,8 +720,12 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
         }
     }
 
-    suspend fun detachedEditProfile(scope: CalendarScope, child: RemoteChange.Upsert): DetachedEditProfile? =
-        stagingMutation(scope) { db -> DetachedEditFamilySql.read(db, scope, child) }
+    suspend fun detachedEditProfile(scope: CalendarScope, child: RemoteChange.Upsert,
+        verified: PersonalUpdateVerifiedResult? = null): DetachedEditProfile? {
+        require(verified == null || verified.record.scope == scope && verified.record.preparation.isDetached &&
+            verified.record.preparation.intent.base == child)
+        return stagingMutation(scope) { db -> DetachedEditFamilySql.read(db, scope, child, verified?.event) }
+    }
 
     suspend fun captureDetachedEdit(intent: LocalEditIntent): LocalEditIntent {
         val frozen = DetachedEditCandidate(intent).intent
