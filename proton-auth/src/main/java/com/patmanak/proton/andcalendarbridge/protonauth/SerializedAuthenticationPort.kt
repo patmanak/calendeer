@@ -24,6 +24,7 @@ internal class SerializedAuthenticationPort(
     private val createGraph: () -> ProtonAuthenticationGraph,
     private val cancelVerification: () -> Unit,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val enableDetachedEdits: Boolean = false,
 ) : AuthenticationFlowPort, CalendarCatalogPort, CalendarDeltaRemote, RollingCalendarRemote, ContentMappingRemote, CalendarCreatePreparationPort, CalendarCreateSubmissionPort, CalendarLocalEditPreparationPort, CalendarLocalTextPreparationPort, CalendarLocalTimePreparationPort, CalendarTitleUpdateSubmissionPort, CalendarTextUpdateSubmissionPort, CalendarTimeUpdateSubmissionPort, CalendarPersonalPreparationPort, CalendarPersonalUpdatePort, CalendarDeleteSubmissionPort {
     override val contentMapping = EVENT_CONTENT_MAPPING
     override val localCreateFormat = LOCAL_CREATE_PREPARATION_FORMAT
@@ -36,6 +37,8 @@ internal class SerializedAuthenticationPort(
     override val localTitleFormat = LOCAL_TITLE_PREPARATION_FORMAT
     override val localTextFormat = LOCAL_TEXT_PREPARATION_FORMAT
     override val personalFormat = PERSONAL_PREPARATION_FORMAT
+    override val detachedFormat get() = ProtonPersonalEditProfile.DETACHED.preparationFormat.takeIf { enableDetachedEdits }
+    override val detachedUpdateFormat get() = ProtonPersonalEditProfile.DETACHED.requestFormat.takeIf { enableDetachedEdits }
     override val seriesFormat = PERSONAL_SERIES_PREPARATION_FORMAT
     override val personalUpdateFormat = PERSONAL_UPDATE_REQUEST_FORMAT
     override val seriesUpdateFormat = PERSONAL_SERIES_UPDATE_REQUEST_FORMAT
@@ -44,9 +47,10 @@ internal class SerializedAuthenticationPort(
     override val textUpdateFormat = TEXT_UPDATE_REQUEST_FORMAT
     override val timeUpdateFormat = TIME_UPDATE_REQUEST_FORMAT
     override val deleteFormat = DELETE_SUBMISSION_FORMAT
-    constructor(context: Context, verification: HumanVerificationHost) : this(
+    constructor(context: Context, verification: HumanVerificationHost, enableDetachedEdits: Boolean = false) : this(
         { ProtonAuthenticationRuntime.build(context, verification.delegate.hooks) },
         verification::cancel,
+        enableDetachedEdits = enableDetachedEdits,
     )
 
     private val lock = Mutex()
@@ -61,6 +65,8 @@ internal class SerializedAuthenticationPort(
         localPreparations.preparePersonal(intent, timestamp)
     override suspend fun preparePersonal(intent: LocalEditIntent, timestamp: java.time.Instant,
         admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = localPreparations.preparePersonal(intent, timestamp, admit)
+    override suspend fun prepareDetached(intent: LocalEditIntent, timestamp: java.time.Instant,
+        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = if (enableDetachedEdits) localPreparations.prepareDetached(intent, timestamp, admit) else null
     override suspend fun prepareSeries(intent: LocalEditIntent, timestamp: java.time.Instant,
         admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = localPreparations.prepareSeries(intent, timestamp, admit)
 
@@ -128,14 +134,15 @@ internal class SerializedAuthenticationPort(
         admit: (CalendarScope) -> Boolean): PersonalUpdateAttemptRecord? {
         currentCoroutineContext().ensureActive()
         val frozen = preparation.frozen()
-        if (frozen.isSeries) freezeSeriesRequest(frozen.intent, frozen.timestamp) else freezePersonalRequest(frozen.intent, frozen.timestamp)
-        if (frozen.format != if (frozen.isSeries) PERSONAL_SERIES_PREPARATION_FORMAT else PERSONAL_PREPARATION_FORMAT) return null
-        val expectedFormat = if (frozen.isSeries) seriesUpdateFormat else personalUpdateFormat
-        return personalOperation(frozen.intent.scope, admit, { false }, null, preparation = true) { runtime, lease, _ ->
-            if (frozen.isSeries && runtime.seriesUpdateFormat != expectedFormat) return@personalOperation null
+        val profile = frozen.protonProfile
+        profile.freeze(frozen.intent, frozen.timestamp)
+        if (frozen.format != profile.preparationFormat) return null
+        val expectedFormat = profile.updateCapability(this) ?: return null
+        return personalOperation(frozen.intent.scope, admit, { false }, null, preparation = true, profile = profile) { runtime, lease, _ ->
+            if (profile.updateCapability(runtime) != expectedFormat) return@personalOperation null
             val result = runtime.prepareSubmission(id, frozen, lease::allows)
             currentCoroutineContext().ensureActive()
-            result?.takeIf { it.id == id && it.format == expectedFormat && it.preparation.isSeries == frozen.isSeries && it.state == PersonalUpdateAttemptState.PREPARED &&
+            result?.takeIf { it.id == id && it.format == expectedFormat && it.preparation.protonProfile == profile && it.state == PersonalUpdateAttemptState.PREPARED &&
                 it.protectedEvidence == null && it.preparation.intent == frozen.intent && it.preparation.timestamp == frozen.timestamp &&
                 it.preparation.format == frozen.format && it.preparation.protectedPayload == frozen.protectedPayload }?.frozen()
         }
@@ -146,12 +153,13 @@ internal class SerializedAuthenticationPort(
         admitEvidence: (CalendarScope) -> Boolean): PersonalUpdateSubmissionObservation {
         currentCoroutineContext().ensureActive()
         val frozen = record.frozen()
-        val expectedFormat = if (frozen.preparation.isSeries) seriesUpdateFormat else personalUpdateFormat
+        val profile = frozen.preparation.protonProfile
+        val expectedFormat = profile.updateCapability(this)
         if (frozen.format != expectedFormat || frozen.state != PersonalUpdateAttemptState.PREPARED || frozen.protectedEvidence != null)
             return PersonalUpdateSubmissionObservation.Unknown
-        return personalOperation(frozen.scope, admit, admitEvidence, PersonalUpdateSubmissionObservation.Unknown as PersonalUpdateSubmissionObservation) {
+        return personalOperation(frozen.scope, admit, admitEvidence, PersonalUpdateSubmissionObservation.Unknown as PersonalUpdateSubmissionObservation, profile = profile) {
                 runtime, lease, evidence ->
-            if (frozen.preparation.isSeries && runtime.seriesUpdateFormat != expectedFormat)
+            if (profile.updateCapability(runtime) != expectedFormat)
                 return@personalOperation PersonalUpdateSubmissionObservation.Unknown
             val source: suspend (CalendarScope) -> Boolean = { requested ->
                 if (!lease.allows(requested)) false else {
@@ -175,7 +183,7 @@ internal class SerializedAuthenticationPort(
         admit: (CalendarScope) -> Boolean): PersonalUpdateSubmissionObservation {
         currentCoroutineContext().ensureActive()
         val frozen = record.frozen()
-        val retainedFormat = if (frozen.preparation.isSeries) PERSONAL_SERIES_UPDATE_REQUEST_FORMAT else personalUpdateFormat
+        val retainedFormat = frozen.preparation.protonProfile.requestFormat
         if (frozen.format != retainedFormat || frozen.state != PersonalUpdateAttemptState.OUTCOME_UNKNOWN)
             return PersonalUpdateSubmissionObservation.Unknown
         return personalOperation(frozen.scope, admit, { false }, PersonalUpdateSubmissionObservation.Unknown as PersonalUpdateSubmissionObservation) {
@@ -374,9 +382,11 @@ internal class SerializedAuthenticationPort(
 
     private suspend fun <T> personalOperation(scope: CalendarScope, admit: (CalendarScope) -> Boolean,
         admitEvidence: (CalendarScope) -> Boolean, denied: T, preparation: Boolean = false,
+        profile: ProtonPersonalEditProfile? = null,
         action: suspend (CalendarPersonalUpdatePort, UpdateLease, UpdateLease) -> T): T =
         updateOperation(scope, admit, admitEvidence, denied, preparation,
-            { it.personalUpdates }, { it.personalUpdateFormat == personalUpdateFormat }, action)
+            { it.personalUpdates }, { it.personalUpdateFormat == personalUpdateFormat &&
+                (profile == null || profile.updateCapability(it) == profile.requestFormat) }, action)
 
     /** Common mutex/lease mechanics only; family-specific ports and records stay distinct. */
     private suspend fun <T, P> updateOperation(scope: CalendarScope, admit: (CalendarScope) -> Boolean,

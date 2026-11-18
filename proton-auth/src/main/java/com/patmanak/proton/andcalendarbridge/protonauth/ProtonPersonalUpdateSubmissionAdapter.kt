@@ -21,14 +21,20 @@ internal class ProtonPersonalUpdateSubmissionAdapter(
     private val verifier: CreateEventVerifier,
     private val seriesVerifier: SeriesFamilyEventVerifier? = null,
     private val seriesQualification: PersonalSeriesQualification? = null,
+    private val childVerifier: OccurrenceChildVerifier? = null,
+    private val detachedQualification: DetachedEditQualification? = null,
 ) : CalendarPersonalUpdatePort {
     override val personalUpdateFormat = PERSONAL_UPDATE_REQUEST_FORMAT
     override val seriesUpdateFormat get() = PERSONAL_SERIES_UPDATE_REQUEST_FORMAT.takeIf {
         seriesVerifier != null && seriesQualification != null &&
             preparations.seriesFormat == PERSONAL_SERIES_PREPARATION_FORMAT && remote is SeriesUpdateSubmissionRemote
     }
+    override val detachedUpdateFormat get() = ProtonPersonalEditProfile.DETACHED.requestFormat.takeIf {
+        childVerifier != null && detachedQualification != null && remote is DetachedUpdateSubmissionRemote &&
+            preparations.detachedFormat == ProtonPersonalEditProfile.DETACHED.preparationFormat
+    }
     private val codec = ProtonPersonalUpdateRequestCodec(protector)
-    private val readback = ProtonPersonalUpdateReadbackVerifier(codec, verifier, seriesVerifier)
+    private val readback = ProtonPersonalUpdateReadbackVerifier(codec, verifier, seriesVerifier, childVerifier)
 
     override suspend fun prepareSubmission(id: MutationId, preparation: PersonalEditPreparation,
         admit: (CalendarScope) -> Boolean): PersonalUpdateAttemptRecord? {
@@ -37,12 +43,15 @@ internal class ProtonPersonalUpdateSubmissionAdapter(
         val lease = UpdateRequestLease(frozen.intent.scope, admit, currentCoroutineContext())
         return try {
             lease.check()
-            if (frozen.isSeries && seriesUpdateFormat == null) return null
+            if (frozen.protonProfile.updateCapability(this) == null) return null
             val session = session(frozen.intent.scope, lease)
             val checkpoint: suspend () -> Unit = { checkSessionAndLease(session, lease) }
             ProtonPersonalPreparationCodec(protector).openLocal(frozen)
             checkpoint()
-            if (frozen.isSeries) {
+            if (frozen.isDetached) {
+                requireNotNull(detachedQualification).qualify(session, frozen.intent, frozen.intent.base, checkpoint)
+                checkpoint()
+            } else if (frozen.isSeries) {
                 val qualify = seriesQualification ?: return null
                 qualify.qualify(session, frozen.intent.scope, frozen.intent.base, checkpoint)
                 checkpoint()
@@ -93,12 +102,11 @@ internal class ProtonPersonalUpdateSubmissionAdapter(
             checkpoint()
             val request = codec.open(protected(frozen))
             checkpoint()
-            val fresh = if (frozen.preparation.isSeries)
-                preparations.prepareSeries(frozen.preparation.intent, frozen.preparation.timestamp, lease::allows)
-            else preparations.preparePersonal(frozen.preparation.intent, frozen.preparation.timestamp, lease::allows)
+            val profile = frozen.preparation.protonProfile
+            val fresh = profile.prepare(preparations, frozen.preparation.intent, frozen.preparation.timestamp, lease::allows)
             checkpoint()
             if (fresh == null || fresh.intent != frozen.preparation.intent || fresh.timestamp != frozen.preparation.timestamp ||
-                fresh.format != frozen.preparation.format || fresh.isSeries != frozen.preparation.isSeries)
+                fresh.format != frozen.preparation.format || fresh.protonProfile != profile)
                 return PersonalUpdateSubmissionObservation.Unknown
             val fragments = ProtonPersonalPreparationCodec(protector).openLocal(fresh)
             checkpoint()
@@ -107,6 +115,10 @@ internal class ProtonPersonalUpdateSubmissionAdapter(
             val qualified = snapshot(context.qualify(session, frozen.scope, checkpoint))
             checkpoint()
             if (qualified != request.context) return PersonalUpdateSubmissionObservation.Unknown
+            if (frozen.preparation.isDetached) {
+                requireNotNull(detachedQualification).qualify(session, frozen.preparation.intent, frozen.preparation.intent.base, checkpoint)
+                checkpoint()
+            }
             if (!accepts(frozen, sending = true)) return PersonalUpdateSubmissionObservation.Unknown
             val claimed = journal.claim(frozen, lease::allows)
             operation.ensureActive()
@@ -116,7 +128,11 @@ internal class ProtonPersonalUpdateSubmissionAdapter(
             val unknown = frozen.copy(state = PersonalUpdateAttemptState.OUTCOME_UNKNOWN)
             var response: String? = null
             try {
-                response = if (frozen.preparation.isSeries)
+                response = if (frozen.preparation.isDetached)
+                    (remote as DetachedUpdateSubmissionRemote).sendDetached(session, frozen.scope.calendar.value, request.request) {
+                        lease.allows(frozen.scope) && detachedUpdateFormat == frozen.format
+                    }
+                else if (frozen.preparation.isSeries)
                     (remote as SeriesUpdateSubmissionRemote).sendSeries(session, frozen.scope.calendar.value, request.request) { lease.allows(frozen.scope) }
                 else remote.send(session, frozen.scope.calendar.value, request.request) { lease.allows(frozen.scope) }
             }
@@ -179,7 +195,10 @@ internal class ProtonPersonalUpdateSubmissionAdapter(
             val verified = readback.verify(session, protected(frozen), qualified, bootstrap, row)
             checkpoint()
             if (verified == null) return PersonalUpdateSubmissionObservation.Unknown
-            if (frozen.preparation.isSeries) {
+            if (frozen.preparation.isDetached) {
+                requireNotNull(detachedQualification).qualify(session, frozen.preparation.intent, verified, checkpoint)
+                checkpoint()
+            } else if (frozen.preparation.isSeries) {
                 val qualify = seriesQualification ?: return PersonalUpdateSubmissionObservation.Unknown
                 qualify.qualify(session, frozen.scope, verified, checkpoint)
                 checkpoint()
@@ -215,16 +234,22 @@ internal class ProtonPersonalUpdateSubmissionAdapter(
     }
 
     private fun freeze(value: PersonalEditPreparation): PersonalEditPreparation {
-        if (value.isSeries) freezeSeriesRequest(value.intent, value.timestamp) else freezePersonalRequest(value.intent, value.timestamp)
-        if (value.format != if (value.isSeries) PERSONAL_SERIES_PREPARATION_FORMAT else PERSONAL_PREPARATION_FORMAT)
+        value.protonProfile.freeze(value.intent, value.timestamp)
+        if (value.format != value.protonProfile.preparationFormat)
             localEditUnavailable(LocalEditPreparationFailure.UNSUPPORTED)
         return value.frozen()
     }
 
-    private fun accepts(record: PersonalUpdateAttemptRecord, sending: Boolean): Boolean = if (record.preparation.isSeries) {
-        record.format == PERSONAL_SERIES_UPDATE_REQUEST_FORMAT && record.preparation.format == PERSONAL_SERIES_PREPARATION_FORMAT &&
-            (if (sending) seriesUpdateFormat != null else seriesVerifier != null && seriesQualification != null)
-    } else record.format == personalUpdateFormat && record.preparation.format == PERSONAL_PREPARATION_FORMAT
+    private fun accepts(record: PersonalUpdateAttemptRecord, sending: Boolean): Boolean {
+        val profile = record.preparation.protonProfile
+        if (record.format != profile.requestFormat || record.preparation.format != profile.preparationFormat) return false
+        if (sending) return profile.updateCapability(this) == record.format
+        return when (profile) {
+            ProtonPersonalEditProfile.PERSONAL -> true
+            ProtonPersonalEditProfile.SERIES -> seriesVerifier != null && seriesQualification != null
+            ProtonPersonalEditProfile.DETACHED -> childVerifier != null && detachedQualification != null
+        }
+    }
 
     private fun protected(value: PersonalUpdateAttemptRecord) =
         ProtonProtectedPersonalUpdateRequest(value.id, value.preparation, value.format, value.protectedPayload)
@@ -233,8 +258,8 @@ internal class ProtonPersonalUpdateSubmissionAdapter(
         body?.let(::bounded)
         val identity = PersonalUpdateAttemptIdentity.of(record)
         return buildJsonObject {
-            put("kind", if (record.preparation.isSeries) "personal-series-v3-evidence" else "personal-edit-v2-evidence")
-            put("version", if (record.preparation.isSeries) 3 else 2)
+            put("kind", record.preparation.protonProfile.kind + "-evidence")
+            put("version", record.preparation.protonProfile.version)
             put("attempt", record.id.value); put("payload", identity.payloadFingerprint)
             put("preparation", identity.preparationFingerprint)
             put("complete", body != null); put("body", body ?: "")

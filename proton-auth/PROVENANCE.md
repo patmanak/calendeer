@@ -1132,5 +1132,13 @@ it for changed geometry. A missing signed SEQUENCE remains unsupported.
 The existing Proton Core signing, fresh session-key generation and calendar-key
 wrapping primitives encrypt the new child; the master's event key is not reused.
 Known signed status/transparency and personal notification/color JSON are
-preserved through their existing policies. This inactive preparation is neither
-complete-family admission nor independent readback or service compatibility proof.
+preserved through their existing policies.
+
+The existing-child UPDATE follows the single-event branch in
+[getSaveRecurringEventActions](https://github.com/ProtonMail/WebClients/blob/c9b5f2995744b6f7c8ff1301ca3d5ac4f7a18672/applications/calendar/src/app/containers/calendar/eventActions/getSaveRecurringEventActions.ts)
+and the [sequence policy](https://github.com/ProtonMail/WebClients/blob/c9b5f2995744b6f7c8ff1301ca3d5ac4f7a18672/applications/calendar/src/app/containers/calendar/eventActions/sequence.ts).
+Calendeer patches the signed child, retains its original RECURRENCE-ID and uses
+its existing event ID and shared key. It checks the signed sequences of child
+and master and clears an existing personal-only flag when the edited shared
+fields require it. A separate family check covers other dates during submission
+and readback.

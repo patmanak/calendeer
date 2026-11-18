@@ -49,13 +49,13 @@ internal class ProtonPersonalUpdateRequestCodec(private val protector: EventPayl
         return structure {
             bounded(protected)
             ProtonProtectedPersonalUpdateRequest(id, frozen,
-                if (frozen.isSeries) PERSONAL_SERIES_UPDATE_REQUEST_FORMAT else PERSONAL_UPDATE_REQUEST_FORMAT, protected)
+                frozen.protonProfile.requestFormat, protected)
         }
     }
 
     suspend fun open(record: ProtonProtectedPersonalUpdateRequest): ProtonPersonalUpdateRequest {
         val frozen = structure {
-            require(record.format == if (record.preparation.isSeries) PERSONAL_SERIES_UPDATE_REQUEST_FORMAT else PERSONAL_UPDATE_REQUEST_FORMAT)
+            require(record.format == record.preparation.protonProfile.requestFormat)
             bounded(record.id.value, ID_BYTES); bounded(record.protectedPayload)
             freeze(record.preparation)
         }
@@ -74,14 +74,16 @@ internal class ProtonPersonalUpdateRequestCodec(private val protector: EventPayl
     }
 
     private fun freeze(preparation: PersonalEditPreparation): PersonalEditPreparation {
-        require(preparation.format == if (preparation.isSeries) PERSONAL_SERIES_PREPARATION_FORMAT else PERSONAL_PREPARATION_FORMAT)
+        require(preparation.format == preparation.protonProfile.preparationFormat)
         val frozen = preparation.frozen()
         require(frozen.intent.format == EVENT_FORMAT)
         return frozen
     }
 
     private fun request(preparation: PersonalEditPreparation, fragments: ProtonTimestampedSharedPersonal,
-        context: JsonObject): JsonObject = if (preparation.isSeries) ProtonSeriesEventUpdate.request(fragments.originalRow, fragments.clearSharedPart,
+        context: JsonObject): JsonObject = if (preparation.isDetached) ProtonDetachedEventUpdate.request(
+            fragments, context, preparation.intent.base.content, preparation.intent.content)
+        else if (preparation.isSeries) ProtonSeriesEventUpdate.request(fragments.originalRow, fragments.clearSharedPart,
         fragments.encryptedSharedPart, fragments.changed, context, preparation.intent.base.content, preparation.intent.content, fragments.defaults, fragments.calendarPart)
         else ProtonPersonalEventUpdate.request(fragments.originalRow, fragments.clearSharedPart,
             fragments.encryptedSharedPart, fragments.changed, context, preparation.intent.base.content, preparation.intent.content, fragments.defaults, fragments.calendarPart)
@@ -98,8 +100,8 @@ internal class ProtonPersonalUpdateRequestCodec(private val protector: EventPayl
 
     private fun envelope(id: MutationId, preparation: PersonalEditPreparation, context: JsonObject, request: JsonObject) =
         buildJsonObject {
-            put("kind", if (preparation.isSeries) "personal-series-v3-request" else "personal-edit-v2-request")
-            put("version", if (preparation.isSeries) 3 else 2); put("requestId", id.value)
+            put("kind", preparation.protonProfile.kind + "-request")
+            put("version", preparation.protonProfile.version); put("requestId", id.value)
             put("preparation", preparationIdentity(preparation)); put("context", context); put("request", request)
         }
 
@@ -112,6 +114,7 @@ internal class ProtonPersonalUpdateRequestCodec(private val protector: EventPayl
         }
         putJsonObject("observationFormat") { put("id", intent.format.id); put("version", intent.format.version) }
         put("state", intent.state.name)
+        if (preparation.isDetached) put("detachedIdentity", PersonalUpdateAttemptIdentity.requestId(preparation, preparation.protonProfile.requestFormat).value)
         intent.seriesProfile?.let { put("seriesProfile", buildJsonObject {
             put("kind", "finite-daily-v1"); put("baseRule", it.baseRule.rule); put("replacementRule", it.replacementRule.rule)
         }) }

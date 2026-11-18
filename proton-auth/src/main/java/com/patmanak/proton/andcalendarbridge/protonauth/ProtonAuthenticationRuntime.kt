@@ -264,6 +264,9 @@ internal object ProtonAuthenticationRuntime {
                     { session -> userManager.getAddresses(session.userId, refresh = true) }))
             val seriesReadback = ProtonCreatedEventReadback(readSession, ProtonCreateSubmissionRemote(network.apiProvider),
                 eventRemote, eventDecoder::decodeCreated, seriesFamilyVerifier(eventDecoder), seriesRemovalVerifier(eventDecoder))
+            val childVerifier = occurrenceChildVerifier(eventDecoder)
+            val detachedFamily = ProtonDetachedEditFamily(seriesReadback, ProtonCreateSubmissionRemote(network.apiProvider),
+                eventRemote, seriesFamilyVerifier(eventDecoder), childVerifier)
             val personalPreparations = ProtonPersonalPreparationAdapter(readSession, contextRefresher,
                 calendarMetadata, eventRemote, LocalTitleEventRemote { session, scope, id ->
                     ProtonChangeFeedRemote(network.apiProvider).event(session, scope.feedScope(), id.value).obj("Event")
@@ -272,6 +275,7 @@ internal object ProtonAuthenticationRuntime {
                     { session -> userManager.getUser(session.userId, refresh = true) },
                     { session -> userManager.getAddresses(session.userId, refresh = true) }),
                 seriesPreparation = seriesCryptoPreparation(cryptoContext, eventProtector),
+                detachedPreparation = detachedCryptoPreparation(cryptoContext, eventProtector), detachedQualification = detachedFamily,
                 seriesQualification = PersonalSeriesQualification { session, scope, base, checkpoint ->
                     seriesReadback.requireSeries(session, scope, base, checkpoint)
                 })
@@ -325,7 +329,7 @@ internal object ProtonAuthenticationRuntime {
             personals = personalPreparations,
             personalUpdates = ProtonPersonalUpdateSubmissionAdapter(personalPreparations, eventProtector, readSession, titleContext,
                 ProtonPersonalUpdateSubmissionRemote(network.apiProvider), eventRemote, eventDecoder::decodeCreated,
-                seriesVerifier = seriesFamilyVerifier(eventDecoder),
+                seriesVerifier = seriesFamilyVerifier(eventDecoder), childVerifier = childVerifier, detachedQualification = detachedFamily,
                 seriesQualification = PersonalSeriesQualification { session, scope, base, checkpoint ->
                     seriesReadback.requireSeries(session, scope, base, checkpoint)
                 }),

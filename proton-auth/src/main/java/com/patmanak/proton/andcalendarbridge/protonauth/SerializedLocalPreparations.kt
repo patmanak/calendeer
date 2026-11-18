@@ -16,6 +16,7 @@ internal class SerializedLocalPreparations(
 ) : CalendarLocalTimePreparationPort, CalendarPersonalPreparationPort, CalendarLocalTextPreparationPort {
     override val localTimeFormat = LOCAL_TIME_PREPARATION_FORMAT
     override val personalFormat = PERSONAL_PREPARATION_FORMAT
+    override val detachedFormat = ProtonPersonalEditProfile.DETACHED.preparationFormat
     override val seriesFormat = PERSONAL_SERIES_PREPARATION_FORMAT
     override val localTextFormat = LOCAL_TEXT_PREPARATION_FORMAT
     private val authenticated get() = isAuthenticated()
@@ -137,20 +138,23 @@ internal class SerializedLocalPreparations(
     }
 
     override suspend fun preparePersonal(intent: LocalEditIntent, timestamp: java.time.Instant,
-        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = preparePersonalGuarded(intent, timestamp, admit, false)
+        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = preparePersonalGuarded(intent, timestamp, admit, ProtonPersonalEditProfile.PERSONAL)
 
     override suspend fun prepareSeries(intent: LocalEditIntent, timestamp: java.time.Instant,
-        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = preparePersonalGuarded(intent, timestamp, admit, true)
+        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = preparePersonalGuarded(intent, timestamp, admit, ProtonPersonalEditProfile.SERIES)
+
+    override suspend fun prepareDetached(intent: LocalEditIntent, timestamp: java.time.Instant,
+        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = preparePersonalGuarded(intent, timestamp, admit, ProtonPersonalEditProfile.DETACHED)
 
     private suspend fun preparePersonalGuarded(intent: LocalEditIntent, timestamp: java.time.Instant,
-        admit: (CalendarScope) -> Boolean, series: Boolean): PersonalEditPreparation? {
+        admit: (CalendarScope) -> Boolean, profile: ProtonPersonalEditProfile): PersonalEditPreparation? {
         val caller = currentCoroutineContext()
         caller.ensureActive()
         val closed = AtomicBoolean(false)
         return try {
-            val frozen = if (series) freezeSeriesRequest(intent, timestamp) else freezePersonalRequest(intent, timestamp)
-            val expectedFormat = if (series) seriesFormat else personalFormat
-            fun format(port: CalendarPersonalPreparationPort) = if (series) port.seriesFormat else port.personalFormat
+            val frozen = profile.freeze(intent, timestamp)
+            val expectedFormat = profile.preparationFormat
+            fun format(port: CalendarPersonalPreparationPort) = profile.preparationCapability(port)
             val lease = { scope: CalendarScope ->
                 if (scope != frozen.scope || closed.get()) false else {
                     val allowed = format(this) == expectedFormat && admit(scope)
@@ -184,11 +188,10 @@ internal class SerializedLocalPreparations(
                             }
                         }
                         // Guarded entry never falls back to the unrestricted preparation overload.
-                        val result = if (series) runtime.prepareSeries(frozen, timestamp, runtimeLease)
-                            else runtime.preparePersonal(frozen, timestamp, runtimeLease)
+                        val result = profile.prepare(runtime, frozen, timestamp, runtimeLease)
                         operation.ensureActive()
                         if (!active() || !authenticated || format(runtime) != expectedFormat) return@withLock null
-                        result?.takeIf { it.intent == frozen && it.timestamp == timestamp && it.format == expectedFormat && it.isSeries == series }
+                        result?.takeIf { it.intent == frozen && it.timestamp == timestamp && it.format == expectedFormat && it.protonProfile == profile }
                             ?.let { it.frozen() }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }

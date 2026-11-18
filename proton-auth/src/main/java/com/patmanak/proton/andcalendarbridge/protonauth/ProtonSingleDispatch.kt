@@ -52,9 +52,14 @@ internal class ProtonTitleUpdateDispatchAttempt(private val url: HttpUrl, payloa
     override fun toString() = "ProtonTitleUpdateDispatchAttempt(redacted)"
 }
 
-internal class ProtonPersonalEditV2DispatchAttempt(private val url: HttpUrl, payload: String,
-    private val allowsTransport: () -> Boolean = { true }) {
-    private val body = SingleDispatchBody(personalEventUpdateOnlyBytes(payload))
+internal class ProtonPersonalEditV2DispatchAttempt private constructor(private val url: HttpUrl,
+    private val body: SingleDispatchBody, private val allowsTransport: () -> Boolean) {
+    constructor(url: HttpUrl, payload: String, allowsTransport: () -> Boolean = { true }) :
+        this(url, SingleDispatchBody(personalEventUpdateOnlyBytes(payload)), allowsTransport)
+    companion object {
+        fun detached(url: HttpUrl, payload: String, allowsTransport: () -> Boolean) =
+            ProtonPersonalEditV2DispatchAttempt(url, SingleDispatchBody(ProtonDetachedEventUpdate.dispatchBytes(payload)), allowsTransport)
+    }
     private val entered = AtomicBoolean()
     private val exchanged = AtomicBoolean()
     init { require(url.isCreateEndpoint()) { "Unsupported update endpoint" } }

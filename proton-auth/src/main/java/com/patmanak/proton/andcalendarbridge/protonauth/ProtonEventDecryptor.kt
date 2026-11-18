@@ -298,6 +298,27 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
         return record
     }
 
+    suspend fun prepareAndSealDetachedEdit(session: CatalogSession, intent: LocalEditIntent, uid: String,
+        timestamp: Instant, metadata: JsonObject, bootstrap: JsonObject, row: JsonObject, masterSequence: Int,
+        protector: EventPayloadProtector): PersonalEditPreparation {
+        val frozen = ProtonPersonalEditProfile.DETACHED.freeze(intent, timestamp)
+        val master = requireNotNull(frozen.detachedProfile).master
+        val original = snapshot(row)
+        val settings = snapshot(bootstrap)
+        ProtonDetachedEventUpdate.flatRow(original, frozen.base.content)
+        val defaults = ProtonPersonalMetadataEdit.captureDefaults(original, settings, frozen.base.content, frozen.content)
+        val parts = prepareSharedTextFragments(session, frozen.scope, frozen.base.eventId, frozen.base.revision,
+            uid, frozen.base.content.title, metadata, settings, original, requireEmptyPersonal = true,
+            expectedBase = frozen.base, calendarSignedProfile = true) { basis ->
+            ProtonDetachedEventPatch.patch(basis.originalPlaintext, frozen.base.content, frozen.content,
+                master.content.time, masterSequence, timestamp)
+        }
+        currentCoroutineContext().ensureActive()
+        return ProtonPersonalPreparationCodec(protector).sealDetached(frozen, uid, timestamp,
+            ProtonTimestampedSharedPersonal(parts.originalRow, parts.clearSharedPart, parts.encryptedSharedPart,
+                parts.changed, defaults, parts.calendarPart))
+    }
+
     /** Inactive child CREATE preparation. Full remote-family admission and current-session
      * requalification belong to the caller; no work is persisted, claimed or dispatched here. */
     suspend fun prepareOccurrenceCreate(session: CatalogSession, intent: LocalCreateIntent, id: MutationId,

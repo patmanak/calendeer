@@ -36,6 +36,19 @@ internal fun interface PersonalSeriesQualification {
         checkpoint: suspend () -> Unit)
 }
 
+internal fun interface DetachedContextPreparation {
+    suspend fun prepare(session: CatalogSession, intent: LocalEditIntent, uid: String, timestamp: Instant,
+        metadata: JsonObject, bootstrap: JsonObject, row: JsonObject, addresses: List<UserAddress>, masterSequence: Int): PersonalEditPreparation
+}
+
+internal fun detachedCryptoPreparation(crypto: CryptoContext, protector: EventPayloadProtector) =
+    DetachedContextPreparation { session, intent, uid, time, metadata, bootstrap, row, addresses, masterSequence ->
+        ProtonEventDecryptor(crypto) { user ->
+            if (user != session.userId) localEditUnavailable(LocalEditPreparationFailure.AUTHENTICATION)
+            addresses
+        }.prepareAndSealDetachedEdit(session, intent, uid, time, metadata, bootstrap, row, masterSequence, protector)
+    }
+
 internal fun interface PersonalContextPreparation {
     suspend fun prepare(session: CatalogSession, intent: LocalEditIntent, uid: String, timestamp: Instant,
         metadata: JsonObject, bootstrap: JsonObject, row: JsonObject, addresses: List<UserAddress>): PersonalEditPreparation
@@ -65,30 +78,36 @@ internal class ProtonPersonalPreparationAdapter(private val sessions: CatalogSes
     private val addresses: LocalEventAddresses, private val prepare: PersonalContextPreparation,
     private val guardedRefresh: LocalTitleContextRefresh? = null,
     private val seriesPreparation: PersonalContextPreparation? = null,
-    private val seriesQualification: PersonalSeriesQualification? = null) : CalendarPersonalPreparationPort {
+    private val seriesQualification: PersonalSeriesQualification? = null,
+    private val detachedPreparation: DetachedContextPreparation? = null,
+    private val detachedQualification: DetachedEditQualification? = null) : CalendarPersonalPreparationPort {
     override val personalFormat = PERSONAL_PREPARATION_FORMAT
     override val seriesFormat get() = PERSONAL_SERIES_PREPARATION_FORMAT.takeIf {
         guardedRefresh != null && seriesPreparation != null && seriesQualification != null
     }
+    override val detachedFormat get() = ProtonPersonalEditProfile.DETACHED.preparationFormat.takeIf {
+        guardedRefresh != null && detachedPreparation != null && detachedQualification != null
+    }
+    override suspend fun prepareDetached(intent: LocalEditIntent, timestamp: Instant,
+        admit: (CalendarScope) -> Boolean) = prepareWithAdmission(intent, timestamp, admit, ProtonPersonalEditProfile.DETACHED)
     override suspend fun preparePersonal(intent: LocalEditIntent, timestamp: Instant): PersonalEditPreparation =
         checkNotNull(prepareWithAdmission(intent, timestamp, null))
     override suspend fun preparePersonal(intent: LocalEditIntent, timestamp: Instant,
         admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = prepareWithAdmission(intent, timestamp, admit)
     override suspend fun prepareSeries(intent: LocalEditIntent, timestamp: Instant,
-        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = prepareWithAdmission(intent, timestamp, admit, series = true)
+        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = prepareWithAdmission(intent, timestamp, admit, ProtonPersonalEditProfile.SERIES)
 
     private class AdmissionClosed : RuntimeException()
 
     private suspend fun prepareWithAdmission(intent: LocalEditIntent, timestamp: Instant,
-        admit: ((CalendarScope) -> Boolean)?, series: Boolean = false): PersonalEditPreparation? {
+        admit: ((CalendarScope) -> Boolean)?, profile: ProtonPersonalEditProfile = ProtonPersonalEditProfile.PERSONAL): PersonalEditPreparation? {
         val closed = AtomicBoolean(false)
         try {
             currentCoroutineContext().ensureActive()
-            val frozen = if (series) freezeSeriesRequest(intent, timestamp) else freezePersonalRequest(intent, timestamp)
+            val frozen = profile.freeze(intent, timestamp)
             if (!ProtonEventColourPolicy.acceptsChange(frozen.base.content.colorRgb, frozen.content.colorRgb))
                 localEditUnavailable(LocalEditPreparationFailure.UNSUPPORTED)
-            val format = if (series) seriesFormat ?: throw AdmissionClosed() else personalFormat
-            val crypto = if (series) seriesPreparation ?: throw AdmissionClosed() else prepare
+            val format = profile.preparationCapability(this) ?: throw AdmissionClosed()
             if (admit != null && guardedRefresh == null) throw AdmissionClosed()
             suspend fun admission() {
                 currentCoroutineContext().ensureActive()
@@ -135,13 +154,21 @@ internal class ProtonPersonalPreparationAdapter(private val sessions: CatalogSes
             checkpoint()
             ProtonCreateContextPolicy.select(frozen.scope, calendar, bootstrap, local)
             checkpoint()
-            if (series) {
-                requireNotNull(seriesQualification).qualify(initial, frozen.scope, frozen.base, ::checkpoint)
-                checkpoint()
+            val result = when (profile) {
+                ProtonPersonalEditProfile.DETACHED -> {
+                    val sequence = requireNotNull(detachedQualification).qualify(initial, frozen, frozen.base, ::checkpoint)
+                    checkpoint()
+                    requireNotNull(detachedPreparation).prepare(initial, frozen, uid, timestamp, calendar, bootstrap, row, local, sequence)
+                }
+                ProtonPersonalEditProfile.SERIES -> {
+                    requireNotNull(seriesQualification).qualify(initial, frozen.scope, frozen.base, ::checkpoint)
+                    checkpoint()
+                    requireNotNull(seriesPreparation).prepare(initial, frozen, uid, timestamp, calendar, bootstrap, row, local)
+                }
+                ProtonPersonalEditProfile.PERSONAL -> prepare.prepare(initial, frozen, uid, timestamp, calendar, bootstrap, row, local)
             }
-            val result = crypto.prepare(initial, frozen, uid, timestamp, calendar, bootstrap, row, local)
             checkpoint()
-            if (result.intent != frozen || result.timestamp != timestamp || result.format != format || result.isSeries != series)
+            if (result.intent != frozen || result.timestamp != timestamp || result.format != format || result.protonProfile != profile)
                 localEditUnavailable(LocalEditPreparationFailure.CONTEXT)
             return result.frozen()
         } catch (cancelled: CancellationException) { throw cancelled }

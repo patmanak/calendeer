@@ -19,15 +19,22 @@ internal val PERSONAL_SERIES_PREPARATION_FORMAT = AdapterFormat("proton-calendar
  */
 internal class ProtonPersonalPreparationCodec(private val protector: EventPayloadProtector) {
     fun sealSeries(intent: LocalEditIntent, uid: String, timestamp: Instant,
-        fragments: ProtonTimestampedSharedPersonal): PersonalEditPreparation = seal(intent, uid, timestamp, fragments, series = true)
+        fragments: ProtonTimestampedSharedPersonal): PersonalEditPreparation = seal(intent, uid, timestamp, fragments, ProtonPersonalEditProfile.SERIES)
 
     fun sealLocal(intent: LocalEditIntent, uid: String, timestamp: Instant,
-        fragments: ProtonTimestampedSharedPersonal): PersonalEditPreparation = seal(intent, uid, timestamp, fragments, series = false)
+        fragments: ProtonTimestampedSharedPersonal): PersonalEditPreparation = seal(intent, uid, timestamp, fragments, ProtonPersonalEditProfile.PERSONAL)
+
+    fun sealDetached(intent: LocalEditIntent, uid: String, timestamp: Instant,
+        fragments: ProtonTimestampedSharedPersonal): PersonalEditPreparation = seal(intent, uid, timestamp, fragments, ProtonPersonalEditProfile.DETACHED)
 
     private fun seal(intent: LocalEditIntent, uid: String, timestamp: Instant,
-        fragments: ProtonTimestampedSharedPersonal, series: Boolean): PersonalEditPreparation {
-        val format = if (series) PERSONAL_SERIES_PREPARATION_FORMAT else PERSONAL_PREPARATION_FORMAT
-        val frozen = structure { if (series) SeriesEditCandidate(intent).intent else PersonalEditCandidate(intent).intent }
+        fragments: ProtonTimestampedSharedPersonal, profile: ProtonPersonalEditProfile): PersonalEditPreparation {
+        val format = profile.preparationFormat
+        val frozen = structure { when (profile) {
+            ProtonPersonalEditProfile.SERIES -> SeriesEditCandidate(intent).intent
+            ProtonPersonalEditProfile.DETACHED -> DetachedEditCandidate(intent).intent
+            ProtonPersonalEditProfile.PERSONAL -> PersonalEditCandidate(intent).intent
+        } }
         val plain = structure {
             validateBinding(uid, timestamp)
             val original = fragments.originalRow
@@ -36,7 +43,7 @@ internal class ProtonPersonalPreparationCodec(private val protector: EventPayloa
             validateFragments(frozen, uid, original, clear, encrypted, fragments.changed, fragments.calendarPart)
             validateDefaults(frozen, original, fragments.defaults)
             buildJsonObject {
-                put("kind", if (series) SERIES_KIND else KIND); put("version", format.version); put("format", format.json())
+                put("kind", "offline-" + profile.kind + "-preparation"); put("version", format.version); put("format", format.json())
                 put("localIntent", frozen.json()); put("binding", binding(uid, timestamp))
                 put("originalRow", original); put("clearSharedPart", clear); put("encryptedSharedPart", encrypted)
                 put("changed", fragments.changed)
@@ -47,14 +54,17 @@ internal class ProtonPersonalPreparationCodec(private val protector: EventPayloa
         val protected = storage { protector.seal(plain) }
         return structure {
             bounded(protected); require(protected.isNotBlank())
-            if (series) PersonalEditPreparation.forSeries(frozen, timestamp, format, protected)
-                else PersonalEditPreparation(frozen, timestamp, format, protected)
+            when (profile) {
+                ProtonPersonalEditProfile.DETACHED -> PersonalEditPreparation.detached(frozen, timestamp, format, protected)
+                ProtonPersonalEditProfile.SERIES -> PersonalEditPreparation.forSeries(frozen, timestamp, format, protected)
+                ProtonPersonalEditProfile.PERSONAL -> PersonalEditPreparation(frozen, timestamp, format, protected)
+            }
         }
     }
 
     fun openLocal(record: PersonalEditPreparation): ProtonTimestampedSharedPersonal {
         val frozen = structure {
-            require(record.format == if (record.isSeries) PERSONAL_SERIES_PREPARATION_FORMAT else PERSONAL_PREPARATION_FORMAT)
+            require(record.format == record.protonProfile.preparationFormat)
             bounded(record.protectedPayload); require(record.protectedPayload.isNotBlank())
             record.frozen().intent
         }
@@ -64,7 +74,7 @@ internal class ProtonPersonalPreparationCodec(private val protector: EventPayloa
             val root = Json.parseToJsonElement(plain) as? JsonObject ?: refuse()
             validateJson(root)
             require(root.keys - setOf("notificationDefaults", "calendarSignedProfile") == ROOT_KEYS &&
-                root.strictString("kind") == (if (record.isSeries) SERIES_KIND else KIND) && root.strictNumber("version") == record.format.version.toLong())
+                root.strictString("kind") == ("offline-" + record.protonProfile.kind + "-preparation") && root.strictNumber("version") == record.format.version.toLong())
             require(root.strictObject("format") == record.format.json())
             require(root.strictObject("localIntent") == frozen.json())
             val bound = root.strictObject("binding")
@@ -105,6 +115,15 @@ internal class ProtonPersonalPreparationCodec(private val protector: EventPayloa
             put("account", scope.account.value); put("calendar", scope.calendar.value); put("generation", scope.generation)
         })
         put("format", format.json()); put("state", state.name)
+        detachedProfile?.let { family ->
+            fun member(event: RemoteChange.Upsert) = buildJsonObject {
+                put("id", event.eventId.value); put("revision", event.revision.value); put("content", event.content.json())
+            }
+            putJsonObject("detachedProfile") {
+                put("master", member(family.master))
+                put("siblings", JsonArray(family.siblings.map(::member)))
+            }
+        }
         seriesProfile?.let { put("seriesProfile", buildJsonObject {
             put("kind", "finite-daily-v1"); put("baseRule", it.baseRule.rule); put("replacementRule", it.replacementRule.rule)
         }) }
@@ -121,7 +140,13 @@ internal class ProtonPersonalPreparationCodec(private val protector: EventPayloa
         put("color", colorRgb?.let(::JsonPrimitive) ?: JsonNull)
         // PersonalEditCandidate has already required unchanged known personal details and absent recurrence.
         put("details", buildJsonObject { put("reminders", JsonArray(details!!.reminders.map { JsonPrimitive(it.minutesBefore) })); put("organizer", JsonNull); put("attendees", JsonArray(emptyList())) })
-        put("recurrence", recurrence?.let { buildJsonObject { put("uid", it.uid); put("rule", it.rule) } } ?: JsonNull)
+        put("recurrence", recurrence?.let { buildJsonObject { put("uid", it.uid); put("rule", it.rule)
+            when (val slot = it.original) {
+                is RecurrencePoint.AllDay -> put("originalDay", slot.date.toString())
+                is RecurrencePoint.Timed -> put("originalInstant", slot.instant.toString())
+                null -> Unit
+            }
+        } } ?: JsonNull)
         put("time", buildJsonObject {
             when (val value = time) {
                 is EventTime.AllDay -> {
@@ -136,6 +161,10 @@ internal class ProtonPersonalPreparationCodec(private val protector: EventPayloa
 
     private fun validateFragments(intent: LocalEditIntent, uid: String, original: JsonObject,
         clear: JsonObject, encrypted: JsonObject, changed: Boolean, calendarPart: JsonObject?) {
+        if (intent.detachedProfile != null) {
+            require(uid == intent.base.content.recurrence!!.uid)
+            ProtonDetachedEventUpdate.flatRow(original, intent.base.content)
+        }
         if (intent.seriesProfile != null) {
             require(uid == intent.base.content.recurrence!!.uid)
             ProtonSeriesEventUpdate.qualify(original, intent.base.content)
@@ -203,8 +232,6 @@ internal class ProtonPersonalPreparationCodec(private val protector: EventPayloa
     private fun refuse(): Nothing = throw ProtonPersonalPreparationException(ProtonPersonalPreparationFailure.UNSUPPORTED)
 
     private companion object {
-        const val KIND = "offline-personal-edit-v2-preparation"
-        const val SERIES_KIND = "offline-personal-series-v3-preparation"
         val LAST_TIMESTAMP: Instant = Instant.parse("9999-12-31T23:59:59Z")
         val RENEWED_KEYS = setOf("Data", "Signature")
         val ROOT_KEYS = setOf("kind", "version", "format", "localIntent", "binding", "originalRow",
