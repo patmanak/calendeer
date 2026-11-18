@@ -200,7 +200,7 @@ internal class ImportStoreProjectionSql(
         true
     }
 
-    fun prepareProjection(db: SQLiteDatabase, candidate: ProjectionReceipt): ProjectionReceipt = run {
+    fun prepareProjection(db: SQLiteDatabase, candidate: ProjectionReceipt, unapplied: ProjectionReceipt?): ProjectionReceipt = run {
 
         requireOrdinaryLocalCapture(db, candidate.scope, candidate.change.eventId)
         check(activeProjectionScope(db, candidate.scope)) { "Inactive projection scope" }
@@ -212,11 +212,19 @@ internal class ImportStoreProjectionSql(
             arrayOf(key(candidate.scope), change.eventId.value, encodeChange(change))).use { it.moveToFirst() }
         require(pending) { "Stale or blocked projection intent" }
         val existing = readProjectionReceipt(db, candidate.scope, change.eventId)
+        val previous = localMutations.readProjectionBase(db, candidate.scope, change.eventId)
         if (existing != null) {
             require(existing.change == change && existing.format == candidate.format && existing.representation == candidate.representation) { "Unresolved projection receipt" }
-            return@run existing
+            if (existing.change.sameProjectionAs(change)) return@run existing
+            // The caller first inspected the old nonce. A new display profile needs a new nonce,
+            // even when the underlying remote revision and event are identical.
+            require(unapplied == existing && unapplied.change.sameProjectionAs(existing.change) &&
+                unapplied.previousBase?.let(::encodeChange) == existing.previousBase?.let(::encodeChange) &&
+                existing.protocol == candidate.protocol && existing.nonce != candidate.nonce &&
+                previous?.change?.let(::encodeChange) == existing.previousBase?.let(::encodeChange) &&
+                previous?.representation == existing.previousRepresentation)
+            deleteProjectionReceipt(db, existing)
         }
-        val previous = localMutations.readProjectionBase(db, candidate.scope, change.eventId)
         val receipt = candidate.copy(previousBase = previous?.change, previousRepresentation = previous?.representation).snapshot()
         db.insertOrThrow("projection_receipts", null, ContentValues().apply {
             put("scope", key(receipt.scope)); put("event", receipt.change.eventId.value); put("nonce", receipt.nonce)
@@ -231,12 +239,15 @@ internal class ImportStoreProjectionSql(
 
     fun restoreProjection(db: SQLiteDatabase, receipt: ProjectionReceipt): Boolean = run {
         requireOrdinaryLocalCapture(db, receipt.scope, receipt.change.eventId)
-        if (readProjectionReceipt(db, receipt.scope, receipt.change.eventId) != receipt) return@run false
+        val retained = readProjectionReceipt(db, receipt.scope, receipt.change.eventId) ?: return@run false
+        if (retained != receipt || !retained.change.sameProjectionAs(receipt.change) ||
+            retained.previousBase?.let(::encodeChange) != receipt.previousBase?.let(::encodeChange)) return@run false
         if (!activeProjectionScope(db, receipt.scope) || !projectionFormatMatches(db, receipt.scope, receipt.format) ||
             hasLocalMutation(db, receipt.scope, receipt.change.eventId)) return@run false
         val baseline = localMutations.readProjectionBase(db, receipt.scope, receipt.change.eventId)
-        val previousMatches = baseline?.change == receipt.previousBase && baseline?.representation == receipt.previousRepresentation
-        val appliedMatches = baseline?.change == receipt.change && baseline?.representation == receipt.representation
+        val previousMatches = baseline?.change?.let(::encodeChange) == receipt.previousBase?.let(::encodeChange) &&
+            baseline?.representation == receipt.previousRepresentation
+        val appliedMatches = baseline?.change.sameProjectionAs(receipt.change) && baseline?.representation == receipt.representation
         if (!previousMatches && !appliedMatches) return@run false
         db.insertWithOnConflict("projection_bases", null, ContentValues().apply {
             put("scope", key(receipt.scope)); put("event", receipt.change.eventId.value); put("payload", encodeChange(receipt.change))
@@ -245,11 +256,15 @@ internal class ImportStoreProjectionSql(
         db.update("records", ContentValues().apply { put("pending", 0) },
             "scope=? AND event=? AND payload=? AND pending IN (1,2)",
             arrayOf(key(receipt.scope), receipt.change.eventId.value, encodeChange(receipt.change)))
+        deleteProjectionReceipt(db, receipt)
+        true
+    }
+
+    private fun deleteProjectionReceipt(db: SQLiteDatabase, receipt: ProjectionReceipt) {
         check(db.delete("projection_receipts", "scope=? AND event=? AND nonce=? AND payload=? AND adapter=? AND version=? AND previous_base IS ? AND protocol=? AND representation IS ? AND previous_representation IS ?",
             arrayOf(key(receipt.scope), receipt.change.eventId.value, receipt.nonce, encodeChange(receipt.change),
                 receipt.format.id, receipt.format.version.toString(), receipt.previousBase?.let(::encodeChange), receipt.protocol.toString(),
                 ProjectionRepresentationCodec.encode(receipt.representation), ProjectionRepresentationCodec.encode(receipt.previousRepresentation))) == 1)
-        true
     }
 
     fun capturedBaseline(db: SQLiteDatabase, scope: CalendarScope, event: EventId): CapturedCreateBaseline? = run {

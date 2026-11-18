@@ -8,14 +8,14 @@ import java.time.LocalDate
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Local snapshot schema 4; request capsule v4 and historical snapshot schemas remain unchanged. */
+/** Schema 5 retains editor evidence. Schema 4 and both profiles' request capsules stay unchanged. */
 internal object OccurrenceCaptureCodec {
     private val nativeProfile = AdapterFormat("calendeer-native-occurrence", 1)
     fun encode(intent: LocalCreateIntent): String {
         val candidate = requireNotNull(intent.occurrence)
         require(candidate.profile == nativeProfile)
         val original = candidate.original
-        return JSONObject().put("schema", 4).put("profile", 1)
+        return JSONObject().put("schema", if (candidate.master.personalSeriesEditorEligible) 5 else 4).put("profile", 1)
             .put("body", JSONObject(LocalCreateContentCodec.encodeContent(LocalCreateIntent(intent.reservation, intent.content))))
             .put("master", JSONObject(ImportPayloadCodec.encodeChange(candidate.master)))
             .put("kind", if (original is RecurrencePoint.AllDay) "DATE" else "TIMED")
@@ -23,7 +23,7 @@ internal object OccurrenceCaptureCodec {
     }
     fun decode(json: JSONObject, reservation: LocalCreateReservation): LocalCreateIntent {
         require(json.keys().asSequence().toSet() == setOf("schema", "profile", "body", "master", "kind", "original"))
-        require(json.get("schema") == 4 && json.get("profile") == 1)
+        require(json.get("profile") == 1)
         val body = json.getJSONObject("body")
         require(body.get("schema") in listOf(1, 2))
         val flat = LocalCreateContentCodec.decodeIntent(body.toString(), reservation)
@@ -32,6 +32,7 @@ internal object OccurrenceCaptureCodec {
         val master = ImportPayloadCodec.decodeChange(masterJson.toString()) as? RemoteChange.Upsert
             ?: throw IllegalArgumentException("Occurrence master must be present")
         require(same(masterJson, JSONObject(ImportPayloadCodec.encodeChange(master))))
+        require(json.get("schema") == if (master.personalSeriesEditorEligible) 5 else 4)
         val original = when (json.getString("kind")) {
             "DATE" -> RecurrencePoint.AllDay(LocalDate.parse(json.getString("original")))
             "TIMED" -> RecurrencePoint.Timed(Instant.parse(json.getString("original")))

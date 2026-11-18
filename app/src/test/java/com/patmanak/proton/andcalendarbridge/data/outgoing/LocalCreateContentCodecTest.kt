@@ -9,6 +9,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalCreateContentCodecTest {
+    @Test fun occurrenceCaptureKeepsHistoricalBytesSeparateFromAttestedMasters() {
+        val master = RemoteChange.Upsert(EventId("daily"), Revision("one"), empty.copy(
+            recurrence = EventRecurrence("fixture", "FREQ=DAILY;COUNT=3")))
+        val slot = RecurrencePoint.AllDay((empty.time as EventTime.AllDay).start)
+        for (eligible in listOf(false, true)) {
+            val candidate = OccurrenceEditCandidate(master.copy(personalSeriesEditorEligible = eligible), slot,
+                empty.copy(title = "Moved"))
+            val saved = JSONObject(OccurrenceCaptureCodec.encode(LocalCreateIntent(reservation, candidate.content.copy(recurrence = null), occurrence = candidate)))
+            assertEquals(if (eligible) 5 else 4, saved.getInt("schema"))
+            assertEquals(eligible, LocalCreateContentCodec.decodeIntent(saved.toString(), reservation).occurrence!!.master.personalSeriesEditorEligible)
+            saved.put("schema", if (eligible) 4 else 5)
+            assertThrows(IllegalArgumentException::class.java) { LocalCreateContentCodec.decodeIntent(saved.toString(), reservation) }
+        }
+    }
     @Test fun seriesSnapshotMustUseANewVersionAndCannotBecomeASimpleSnapshot() {
         val value = LocalCreateIntent(reservation, empty, CreateSeriesRule(3))
         val encoded = LocalCreateContentCodec.encodeContent(value)

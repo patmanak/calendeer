@@ -376,18 +376,26 @@ internal object ImportStoreCapturedSql {
     }
 
     fun prepareCapturedHandoffProjection(db: SQLiteDatabase, frame: CapturedCreateHandoffFrame,
-        intent: ProjectionIntent): CapturedHandoffProjection = run {
+        intent: ProjectionIntent, unapplied: ProjectionReceipt?): CapturedHandoffProjection = run {
         val record = requireHandoffFrame(db, frame)
         check(record.state == CapturedCreateHandoffState.RELEASED && !record.waiting) { "Handoff cannot project" }
+        check(record.frame.base.sameProjectionAs(frame.base)) { "Stale handoff base" }
         check(intent.scope == frame.scope && intent.change.eventId == frame.eventId && supportsCapturedHandoffContent(frame.receipt.acknowledgement.baseline, intent.change)) {
             "Unsupported handoff projection"
         }
         check(!hasLocalMutation(db, frame.scope, frame.eventId) && !hasRawEventRow(db, "deferred_events", frame.scope, frame.eventId) &&
-            readHandoffPending(db, frame.scope, frame.eventId) == intent) { "Stale or blocked handoff projection" }
+            readHandoffPending(db, frame.scope, frame.eventId)?.change.sameProjectionAs(intent.change)) { "Stale or blocked handoff projection" }
         val existing = readHandoffProjectionReceipt(db, frame.scope, frame.eventId)
+        check(unapplied == null || (existing == unapplied &&
+            encodeHandoffProjection(unapplied) == encodeHandoffProjection(checkNotNull(existing)))) { "Inspected receipt changed" }
         if (existing != null) {
             val plan = CapturedHandoffProjection(frame, existing)
-            check(plan.receipt.change == intent.change) { "Unresolved handoff projection" }; return@run plan
+            check(existing.previousBase.sameProjectionAs(frame.base)) { "Stale handoff projection base" }
+            if (existing.change.sameProjectionAs(intent.change)) return@run plan
+            check(unapplied != null && existing.change == intent.change) { "Unresolved handoff projection" }
+            check(db.delete("projection_receipts", "scope=? AND event=? AND nonce=? AND payload=? AND previous_base=?",
+                arrayOf(key(frame.scope), frame.eventId.value, existing.nonce, encodeChange(existing.change),
+                    encodeChange(frame.base))) == 1) { "Inspected handoff projection changed" }
         }
         val receipt = ProjectionReceipt(frame.scope, frame.format, intent.change as RemoteChange.Upsert,
             UUID.randomUUID().toString(), frame.base)

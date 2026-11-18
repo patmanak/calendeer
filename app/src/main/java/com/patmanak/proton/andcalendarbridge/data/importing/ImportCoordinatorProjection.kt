@@ -98,7 +98,7 @@ internal class ImportCoordinatorProjection(
         val recovered = receipt?.let { recoverProjection(expected, it) } ?: false
         val base = store.projectedBaseline(target, eventId) ?: return null
         // An opaque revision alone cannot choose between different prepared contents.
-        if (receipt != null && !recovered && receipt.change != base && receipt.change.revision == base.revision) return null
+        if (receipt != null && !recovered && !receipt.change.sameProjectionAs(base) && receipt.change.revision == base.revision) return null
         return base
     }
 
@@ -136,7 +136,7 @@ internal class ImportCoordinatorProjection(
         // inspected, an unsupported local change holds only this event, including old receipts.
         if (nativeChangesBlock(intent))
             throw CalendarProjectionException(CalendarProjectionFailure.LOCAL_CHANGE_PENDING)
-        if (recovered && outstanding?.change == intent.change) return
+        if (recovered && outstanding.change.sameProjectionAs(intent.change)) return
         if (outstanding != null) {
             if (!recovered && (outstanding.change != intent.change || outstanding.format != remote.format ||
                 outstanding.protocol != projection.projectionReceiptProtocol)) {
@@ -147,7 +147,7 @@ internal class ImportCoordinatorProjection(
         requireProjectionAvailable(intent.scope, intent.change.eventId)
         if (projection.projectionReceiptProtocol == 1 && ProjectionReceipt.supports(intent.change)) {
             // Preserve an existing explicit direct preparation rather than substituting NULL.
-            val prepared = store.prepareProjection(intent, remote.format, representation)
+            val prepared = store.prepareProjection(intent, remote.format, representation, unapplied = outstanding.takeUnless { recovered })
             store.requireDirectProjection(intent.scope, intent.change.eventId)
             val witness = projection.applyTracked(prepared)
             check(witness.receipt == prepared) { "Projection witness differs" }
@@ -187,19 +187,30 @@ internal class ImportCoordinatorProjection(
         try {
             verify()
             val existing = store.projectionReceipt(scope, event)
-            val receipt = existing ?: store.prepareProjection(intent, remote.format)
-            if (receipt.previousBase != base || receipt.format != frame.format ||
-                !compatibleOccurrenceMaster(base, receipt.change)) throw Pending()
-            verify()
-            val history = existing?.let { projection.projectOccurrenceMaster(frame, it, inspect = true) }
-            val proof = history ?: run {
-                if (receipt.change != intent.change) throw CalendarProjectionException(CalendarProjectionFailure.LOCAL_CHANGE_PENDING)
+            if (existing != null) {
+                if (!existing.previousBase.sameProjectionAs(base) || existing.format != frame.format ||
+                    !compatibleOccurrenceMaster(base, existing.change)) throw Pending()
                 verify()
-                projection.projectOccurrenceMaster(frame, receipt, inspect = false)
-                    ?: throw CalendarProjectionException(CalendarProjectionFailure.LOCAL_CHANGE_PENDING)
+                val history = projection.projectOccurrenceMaster(frame, existing, inspect = true)
+                if (history != null) {
+                    verify()
+                    check(history.receipt == existing && history.receipt.change.sameProjectionAs(existing.change) &&
+                        store.restoreProjection(history)) { "Unresolved occurrence master history" }
+                    // Restoration advances the child's master reference. A newer exact payload remains queued.
+                    return
+                }
+                if (existing.change != intent.change) throw CalendarProjectionException(CalendarProjectionFailure.LOCAL_CHANGE_PENDING)
             }
             verify()
-            check(proof.receipt == receipt && store.restoreProjection(proof)) { "Unresolved occurrence master projection" }
+            val receipt = store.prepareProjection(intent, remote.format, existing?.representation, unapplied = existing)
+            if (!receipt.previousBase.sameProjectionAs(base) || receipt.format != frame.format ||
+                !receipt.change.sameProjectionAs(intent.change)) throw Pending()
+            verify()
+            val proof = projection.projectOccurrenceMaster(frame, receipt, inspect = false)
+                ?: throw CalendarProjectionException(CalendarProjectionFailure.LOCAL_CHANGE_PENDING)
+            verify()
+            check(proof.receipt == receipt && proof.receipt.change.sameProjectionAs(receipt.change) &&
+                store.restoreProjection(proof)) { "Unresolved occurrence master projection" }
         } finally {
             store.admitTransaction = previousStore
             projection.admitOperation = previousProjection
@@ -230,11 +241,14 @@ internal class ImportCoordinatorProjection(
                 !store.capturedHandoffCanProject(role.frame)) return
             var prepared = store.capturedHandoffProjection(role.frame)
             if (prepared != null) {
+                if (!prepared.receipt.previousBase.sameProjectionAs(role.frame.base)) { waitForResolution(); return }
                 val proof = projection.inspectCapturedHandoffProjection(prepared)
                 if (!available()) throw CancellationException("Inactive captured recovery")
                 if (!handoffSource(role.frame, active)) { waitForResolution(); return }
                 if (proof != null) {
-                    check(proof.plan == prepared) { "Captured projection proof differs" }
+                    check(proof.plan == prepared && proof.plan.receipt.change.sameProjectionAs(prepared.receipt.change)) {
+                        "Captured projection proof differs"
+                    }
                     check(store.restoreCapturedHandoffProjection(proof)) { "Captured projection recovery unresolved" }
                     role = store.capturedHandoff(target, event) ?: return
                     frame = role.frame
@@ -250,12 +264,14 @@ internal class ImportCoordinatorProjection(
             val clean = projection.inspectCapturedHandoffBase(role.frame)
             if (!available()) throw CancellationException("Inactive captured qualification")
             if (clean?.frame != role.frame || !handoffSource(role.frame, active)) { waitForResolution(); return }
-            val plan = prepared ?: store.prepareCapturedHandoffProjection(role.frame, current)
+            val plan = if (prepared != null && prepared.receipt.change.sameProjectionAs(current.change)) prepared
+                else store.prepareCapturedHandoffProjection(role.frame, current, unapplied = prepared?.receipt)
             if (!available()) throw CancellationException("Inactive captured write")
             if (!handoffSource(role.frame, active)) { waitForResolution(); return }
             val proof = projection.applyCapturedHandoffProjection(plan)
             if (!available()) throw CancellationException("Inactive captured acknowledgement")
-            if (proof?.plan != plan || !handoffSource(role.frame, active)) { waitForResolution(); return }
+            if (proof?.plan != plan || !proof.plan.receipt.change.sameProjectionAs(plan.receipt.change) ||
+                !handoffSource(role.frame, active)) { waitForResolution(); return }
             check(store.restoreCapturedHandoffProjection(proof)) { "Captured projection acknowledgement unresolved" }
         } catch (failure: CalendarProjectionException) {
             if (failure.category in setOf(CalendarProjectionFailure.PROVIDER_REJECTED,

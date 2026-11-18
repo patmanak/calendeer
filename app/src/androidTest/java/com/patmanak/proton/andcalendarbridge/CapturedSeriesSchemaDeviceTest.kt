@@ -260,6 +260,51 @@ class CapturedSeriesSchemaDeviceTest {
         } finally { context.deleteDatabase(name) }
     }
 
+    @Test fun releasedMasterReplacesOnlyTheInspectedReceiptWhenItsEditorEvidenceChanges() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("providerFixture") == "true")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "series-handoff-profile-${UUID.randomUUID()}.db"
+        val attachment = receipt(2)
+        val base = RemoteChange.Upsert(attachment.binding.eventId, attachment.binding.verifiedRevision,
+            content.copy(recurrence = EventRecurrence("synthetic@calendeer.invalid", "FREQ=DAILY;COUNT=5")))
+        val baseline = CapturedCreateBaseline(attachment, base)
+        val acknowledgement = CapturedCreateAcknowledgementReceipt(baseline, UUID(0, 901).toString())
+        try {
+            ImportStore(context, name).use { store ->
+                store.remember(scope.account, listOf(CalendarSummary(scope.calendar, "Synthetic fixture")))
+                store.setEnabled(scope, true)
+                store.transaction(scope) { checkpoint = PageCheckpoint(scope, identity(2).captureFormat) }
+                check(store.retainCapturedBaseline(baseline, AppliedCapturedCreateAttachment(attachment)))
+                store.reserveCapturedAcknowledgement(acknowledgement)
+                store.retainCapturedAcknowledgement(AppliedCapturedCreateAcknowledgement(acknowledgement))
+                val handoff = CapturedCreateHandoffReceipt(acknowledgement, UUID(0, 902).toString())
+                store.reserveCapturedHandoff(handoff)
+                val frame = store.retainCapturedHandoff(handoff, CapturedCreateCleanWitness(acknowledgement)).frame
+                val enabled = ProjectionIntent(scope, base.copy(personalSeriesEditorEligible = true))
+                val disabled = ProjectionIntent(scope, base)
+                suspend fun queue(intent: ProjectionIntent) = store.transaction(scope) { putRemote(intent.change); putProjection(intent) }
+                queue(enabled)
+                val old = store.prepareCapturedHandoffProjection(frame, enabled)
+                queue(disabled)
+                assertThrows(IllegalStateException::class.java) { runBlocking {
+                    store.prepareCapturedHandoffProjection(frame, disabled)
+                } }
+                assertThrows(IllegalStateException::class.java) { runBlocking {
+                    store.prepareCapturedHandoffProjection(frame, disabled, old.receipt.copy(nonce = UUID.randomUUID().toString()))
+                } }
+                val replacement = store.prepareCapturedHandoffProjection(frame, disabled, old.receipt)
+                assertNotEquals(old.receipt.nonce, replacement.receipt.nonce)
+                assertFalse(replacement.receipt.change.personalSeriesEditorEligible)
+                assertFalse(store.restoreCapturedHandoffProjection(AppliedCapturedHandoffProjection(old)))
+                queue(enabled)
+                assertTrue(store.restoreCapturedHandoffProjection(AppliedCapturedHandoffProjection(replacement)))
+                val advanced = checkNotNull(store.capturedHandoff(scope, base.eventId)).frame
+                assertFalse(advanced.base.personalSeriesEditorEligible)
+                assertTrue((checkNotNull(store.capturedHandoffPending(advanced)).change as RemoteChange.Upsert).personalSeriesEditorEligible)
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun seriesAckReservationNeverRearmsOnReopenAndKeepsTheExactVerifiedBaseline() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("providerFixture") == "true")
         val context = ApplicationProvider.getApplicationContext<Context>()

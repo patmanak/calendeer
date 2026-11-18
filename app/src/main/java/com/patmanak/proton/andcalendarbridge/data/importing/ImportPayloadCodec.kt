@@ -28,6 +28,7 @@ internal object ImportPayloadCodec {
         put("id", value.eventId.value); put("revision", value.revision.value)
         put("deleted", value is RemoteChange.Deleted)
         if (value is RemoteChange.Upsert) {
+            if (value.personalSeriesEditorEligible) put("personalSeriesEditorEligible", true)
             val content = value.content
             put("title", content.title); put("description", content.description); put("location", content.location)
             // Omit null to preserve legacy payload encoding and pending acknowledgement equality.
@@ -48,7 +49,8 @@ internal object ImportPayloadCodec {
             RemoteChange.Upsert(id, revision, EventContent(it.getString("title"), time, it.getString("description"),
                 it.getString("location"), if (it.isNull("colorRgb")) null else it.getInt("colorRgb"),
                 if (it.isNull("recurrence")) null else decodeRecurrence(it.getJSONObject("recurrence")),
-                if (it.isNull("details")) null else decodeDetails(it.getJSONObject("details"))))
+                if (it.isNull("details")) null else decodeDetails(it.getJSONObject("details"))),
+                personalSeriesEditorEligible = it.opt("personalSeriesEditorEligible") == true)
         }
     }
     private fun encodePerson(value: EventPerson) = JSONObject().apply {

@@ -349,8 +349,8 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
     }
 
     suspend fun prepareCapturedHandoffProjection(frame: CapturedCreateHandoffFrame,
-        intent: ProjectionIntent): CapturedHandoffProjection = stagingMutation(frame.scope) { db ->
-        ImportStoreCapturedSql.prepareCapturedHandoffProjection(db, frame, intent)
+        intent: ProjectionIntent, unapplied: ProjectionReceipt? = null): CapturedHandoffProjection = stagingMutation(frame.scope) { db ->
+        ImportStoreCapturedSql.prepareCapturedHandoffProjection(db, frame, intent, unapplied)
     }
 
     /** Restore only the exact historical write. A committed replay never consumes requeued work. */
@@ -382,12 +382,12 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
     /** Origin decoding deliberately does not compare projection_bases, which advances after transfer. */
     /** Persist before Provider apply. Preparation alone is never evidence that the row was written. */
     suspend fun prepareProjection(intent: ProjectionIntent, format: AdapterFormat,
-        representation: ProjectedEventReference? = null): ProjectionReceipt {
+        representation: ProjectedEventReference? = null, unapplied: ProjectionReceipt? = null): ProjectionReceipt {
         require(ProjectionReceipt.supports(intent.change)) { "Unsupported projection receipt content" }
         val candidate = ProjectionReceipt(intent.scope, format, intent.change as RemoteChange.Upsert,
             UUID.randomUUID().toString(), null, representation = representation).snapshot()
         return stagingMutation(candidate.scope) { db ->
-            projection.prepareProjection(db, candidate)
+            projection.prepareProjection(db, candidate, unapplied)
         }
     }
 

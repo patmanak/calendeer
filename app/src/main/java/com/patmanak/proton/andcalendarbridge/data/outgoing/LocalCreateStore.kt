@@ -385,7 +385,7 @@ internal object LocalCreateContentCodec {
         it.content
     }
     fun decodeIntent(payload: String, reservation: LocalCreateReservation): LocalCreateIntent = JSONObject(payload).let { json ->
-        if (json.optInt("schema") == 4) { require(payload.length <= 1_048_576); OccurrenceCaptureCodec.decode(json, reservation) }
+        if (json.optInt("schema") in 4..5) { require(payload.length <= 1_048_576); OccurrenceCaptureCodec.decode(json, reservation) }
         else decodeHistorical(json, reservation)
     }
     private fun decodeHistorical(json: JSONObject, reservation: LocalCreateReservation): LocalCreateIntent = json.let { json ->

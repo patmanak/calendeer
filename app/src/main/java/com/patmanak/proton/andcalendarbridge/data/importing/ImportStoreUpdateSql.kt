@@ -298,7 +298,8 @@ internal class ImportStoreUpdateSql(
     fun restorePersonalUpdateAcknowledgement(db: SQLiteDatabase, receipt: PersonalUpdateAcknowledgementReceipt,
         intent: LocalEditIntent, scope: CalendarScope, event: EventId): Boolean = run {
         val retained = readPersonalUpdateAcknowledgement(db, scope, event, receipt.attempt.id) ?: return@run false
-        if (retained.receipt != receipt) return@run false
+        if (retained.receipt != receipt || !retained.receipt.projection.change.sameProjectionAs(receipt.projection.change))
+            return@run false
         if (retained.state == PersonalUpdateAcknowledgementState.RESTORED) return@run true
         if (!activeProjectionScope(db, scope) || !localMutations.acknowledgementFormatMatches(db, scope, intent.format) ||
             !localMutations.personalAcknowledgementSource(db, receipt) || !localMutations.directUpdateAcknowledgementBase(db, scope, event))
@@ -307,11 +308,13 @@ internal class ImportStoreUpdateSql(
         if (owner.copy(state = LocalEditState.PAUSED) != intent) return@run false
         val preparation = readPersonalEditPreparation(db, scope, event) ?: return@run false
         if (preparation.intent != intent || !receipt.attempt.matchesPreparation(preparation)) return@run false
-        if (localMutations.readBaseline(db, scope, event) != intent.base) return@run false
+        val baseline = localMutations.readBaseline(db, scope, event) ?: return@run false
+        if (baseline != intent.base) return@run false
         // The native ACK is now proven. Retire only a still-redundant ordinary
         // plan, atomically with baseline/owner restoration; never claim its apply succeeded.
         if (receipt.handoff == null) localMutations.retireRedundantUpdateProjection(db, receipt.intent, receipt.handoff)
-        val oldBase = encodeChange(intent.base)
+        // Historical attempts do not carry the mutable editor profile. Assert each row's actual stored base.
+        val oldBase = encodeChange(baseline)
         val newBase = encodeChange(receipt.projection.change)
         val local = encodeChange(intent.base.copy(content = intent.content))
         check(db.update("projection_bases", ContentValues().apply { put("payload", newBase) },
@@ -329,16 +332,21 @@ internal class ImportStoreUpdateSql(
         }
         check(db.delete("personal_edit_preparations", "scope=? AND event=? AND mutation=? AND adapter=? AND version=? " +
             "AND base=? AND local=? AND state=? AND timestamp=? AND prep_adapter=? AND prep_version=? AND payload=?",
-            arrayOf(key(scope), event.value, intent.id.value, intent.format.id, intent.format.version.toString(), oldBase,
+            arrayOf(key(scope), event.value, intent.id.value, intent.format.id, intent.format.version.toString(), encodeChange(preparation.intent.base),
                 local, LocalEditState.PAUSED.name, preparation.timestamp.toString(), preparation.format.id,
                 preparation.format.version.toString(), preparation.protectedPayload)) == 1)
         check(db.delete("local_edits", "scope=? AND event=? AND mutation=? AND adapter=? AND version=? " +
             "AND base=? AND local=? AND state=? AND kind='UPDATE'",
             arrayOf(key(scope), event.value, intent.id.value, intent.format.id, intent.format.version.toString(),
-                oldBase, local, owner.state.name)) == 1)
-        // Advance only an exact old cache; a concurrent/newer update, deletion or absence survives.
-        db.update("records", ContentValues().apply { put("payload", newBase); put("pending", 0) },
-            "scope=? AND event=? AND payload=?", arrayOf(key(scope), event.value, oldBase))
+                encodeChange(owner.base), local, owner.state.name)) == 1)
+        // A re-observed editor profile of the old revision is superseded by the verified edit.
+        // Keep any competing remote content, revision, deletion or missing row.
+        val cached = db.rawQuery("SELECT payload FROM records WHERE scope=? AND event=?",
+            arrayOf(key(scope), event.value)).use { if (it.moveToFirst()) it.getString(0) else null }
+        if (cached != null && ImportPayloadCodec.decodeChange(cached) == intent.base) {
+            check(db.update("records", ContentValues().apply { put("payload", newBase); put("pending", 0) },
+                "scope=? AND event=? AND payload=?", arrayOf(key(scope), event.value, cached)) == 1)
+        }
         db.update("records", ContentValues().apply { put("pending", 0) },
             "scope=? AND event=? AND payload=? AND pending=1", arrayOf(key(scope), event.value, newBase))
         localMutations.requeueDistinctUpdateObservation(db, receipt.intent, receipt.handoff, newBase)

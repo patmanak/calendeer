@@ -47,6 +47,30 @@ class ProjectionReceiptStoreDeviceTest {
     private suspend fun ImportStore.receipt(): ProjectionReceipt {
         queue(applied); return prepareProjection(ProjectionIntent(scope, applied), format)
     }
+
+    @Test fun changedEditorEvidenceSurvivesRestartAndCannotReuseAnOldWitness() {
+        for (first in listOf(false, true)) fixture { store, name ->
+            val master = applied.copy(content = applied.content.copy(recurrence = EventRecurrence("finite", "FREQ=DAILY;COUNT=3")),
+                personalSeriesEditorEligible = first)
+            store.queue(master)
+            val stale = store.prepareProjection(ProjectionIntent(scope, master), format)
+            val current = master.copy(personalSeriesEditorEligible = !first)
+            store.queue(current)
+            store.close()
+            ImportStore(ApplicationProvider.getApplicationContext(), name).use { reopened ->
+                val intent = reopened.pending(scope).single()
+                assertEquals(!first, (intent.change as RemoteChange.Upsert).personalSeriesEditorEligible)
+                assertFalse(reopened.restoreProjection(AppliedProjectionWitness(stale.copy(change = current))))
+                refused { reopened.prepareProjection(intent, format) }
+                val fresh = reopened.prepareProjection(intent, format, unapplied = stale)
+                assertNotEquals(stale.nonce, fresh.nonce)
+                assertFalse(reopened.restoreProjection(AppliedProjectionWitness(stale)))
+                assertTrue(reopened.restoreProjection(AppliedProjectionWitness(fresh)))
+                assertEquals(!first, reopened.projectedBaseline(scope, master.eventId)?.personalSeriesEditorEligible)
+                assertTrue(reopened.pending(scope).isEmpty())
+            }
+        }
+    }
     private suspend fun refused(block: suspend () -> Unit) {
         try { block(); fail("Expected incompatible or inactive receipt refusal") }
         catch (_: IllegalArgumentException) { }

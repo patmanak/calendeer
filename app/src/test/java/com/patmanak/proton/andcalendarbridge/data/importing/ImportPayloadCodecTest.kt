@@ -9,6 +9,19 @@ import java.time.ZoneId
 
 /** Fixed historical payloads, independent of Android storage and outgoing receipt codecs. */
 class ImportPayloadCodecTest {
+    @Test fun onlyABooleanAttestationSurvivesLocalProjectionStorage() {
+        val legacy = """{"id":"series","revision":"r1","deleted":false,"title":"Daily","description":"","location":"","allDay":true,"start":"2030-07-01","end":"2030-07-02"}"""
+        fun read(json: String) = ImportPayloadCodec.decodeChange(json) as RemoteChange.Upsert
+        val old = read(legacy)
+        val encoded = ImportPayloadCodec.encodeChange(old.copy(personalSeriesEditorEligible = true))
+        assertTrue(read(encoded).personalSeriesEditorEligible)
+        for (malformed in listOf("true", 1, JSONObject.NULL, false)) {
+            assertFalse(read(JSONObject(encoded).put("personalSeriesEditorEligible", malformed).toString()).personalSeriesEditorEligible)
+        }
+        assertFalse(old.personalSeriesEditorEligible)
+        assertEquals(JSONObject(legacy).toString(), ImportPayloadCodec.encodeChange(old))
+    }
+
     @Test fun legacyTimedCacheRetainsMissingOptionalFieldsAndRawText() {
         val legacy = """{"id":"fixture-event","revision":"opaque-v1","deleted":false,"title":"Événement","description":"line\r\nnext","location":"Room","allDay":false,"start":"2030-07-01T10:00:00Z","end":"2030-07-01T11:00:00Z","zone":"Asia/Kathmandu"}"""
         val change = ImportPayloadCodec.decodeChange(legacy) as RemoteChange.Upsert
