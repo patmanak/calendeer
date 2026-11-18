@@ -68,8 +68,8 @@ maintainer approval and the [distribution checks](FDROID.md).
   uncertain response. Series deletion still needs a worker and native acknowledgement. [Occurrence support](research/OCCURRENCE_WRITES.md).
 - On a test phone, Proton Mail accepted one invitation and its cancellation for the
   same event. Signed Proton Calendar reads confirmed the guest was added and removed.
-  Android imported both revisions. The recipient confirmed two messages for the event.
-  Confirming the cancellation label and sending from Android calendar edits remain open. [Guest changes](research/GUEST_WRITES.md).
+  Android imported both revisions. The recipient confirmed receipt of the invitation and cancellation.
+  Sending after a guest edit in an Android calendar app remains open. [Guest changes](research/GUEST_WRITES.md).
 - UNKNOWN is inspect-only, never reset/resend. Unsupported local changes and
   conflicts retain their variants. Native permission/account/generation and consent
   are rechecked; a system sync request cannot lift a paused CREATE.

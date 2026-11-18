@@ -186,8 +186,8 @@ both messages. After each send, Calendeer verified the signed event partitions,
 checked the expected guest list and observed the new revision on the same owned
 Android event. After the first Calendar response, inspection recovered the pending
 operation without repeating either send. The recipient confirmed receiving two
-messages with the synthetic event title. Whether the mail client identified the
-second message as a cancellation still needs confirmation.
+messages for the same synthetic event and supplied the second subject, which
+matched the expected cancellation prefix and event title.
 The device test invoked the organizer delivery path directly. Guest
 edits in Android calendar apps still require a connection to this path.
 
