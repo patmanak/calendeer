@@ -77,12 +77,15 @@ internal class ImportCoordinatorPersonalOwner(
                 return withScopedPersonalOwner(target, admit, consent = true, denied = PersonalUpdateSubmissionObservation.Unknown,
                     finalAccessRequired = false) { access ->
                     val sending = lease.sending(access::active) { currentFormat() == frozen.format }
+                    val expectation = SubmissionHandoffExpectation()
+                    access.handoffExpectation = expectation
                     suspend fun source(requested: CalendarScope): Boolean = lease.source(requested, sending) {
                         personalSource(frozen.preparation.intent, frozen.preparation, access)
                     }
                     if (!sending(target) || access.read { journal.read(target, frozen.id, sending) } != frozen ||
                         !source(target)) return@withScopedPersonalOwner PersonalUpdateSubmissionObservation.Unknown
-                    // Lock order is import then authenticated adapter. The callback never retakes the import lock.
+                    expectation.finishPreflight()
+                    // Source callbacks recheck every mutable owner and the exact original capsule locally.
                     val observation = port.submit(frozen, journal, sending, ::source, evidence)
                     operation.ensureActive()
                     if (observation !is PersonalUpdateSubmissionObservation.Verified || !evidence(target) ||

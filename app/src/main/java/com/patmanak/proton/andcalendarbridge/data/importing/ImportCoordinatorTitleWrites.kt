@@ -153,12 +153,12 @@ internal class ImportCoordinatorTitleWrites(
     }
 
     suspend fun currentSystemTitleHandoff(role: CapturedCreateHandoffRecord, intent: LocalEditIntent,
-        active: () -> Boolean): Boolean {
+        active: () -> Boolean, verifySource: suspend (CapturedCreateHandoffFrame, () -> Boolean) -> Boolean = handoffSource): Boolean {
         if (!active() || !LocalTitleOwnerQualification.matchesReleasedHandoff(role, intent)) return false
         val pending = store.capturedHandoffProjection(role.frame)
         currentCoroutineContext().ensureActive()
         if (!active() || pending != null) return false
-        val qualified = handoffSource(role.frame, active)
+        val qualified = verifySource(role.frame, active)
         currentCoroutineContext().ensureActive()
         return qualified && active()
     }

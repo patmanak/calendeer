@@ -432,11 +432,12 @@ internal class ImportCoordinatorCapturedCreates(
         return active() && released() && verifiedHandoffSource(frame, active, receiving = true) && active() && released()
     }
 
-    suspend fun handoffSource(frame: CapturedCreateHandoffFrame, active: () -> Boolean): Boolean =
-        verifiedHandoffSource(frame, active, receiving = false)
+    suspend fun handoffSource(frame: CapturedCreateHandoffFrame, active: () -> Boolean,
+        expectation: SubmissionHandoffExpectation? = null): Boolean =
+        verifiedHandoffSource(frame, active, receiving = false, expectation = expectation)
 
     private suspend fun verifiedHandoffSource(frame: CapturedCreateHandoffFrame, active: () -> Boolean,
-        receiving: Boolean, pendingMaster: Boolean = false): Boolean {
+        receiving: Boolean, pendingMaster: Boolean = false, expectation: SubmissionHandoffExpectation? = null): Boolean {
         val captures = localCreates ?: return false
         val journal = creates ?: return false
         val original = frame.receipt.acknowledgement.baseline
@@ -454,7 +455,8 @@ internal class ImportCoordinatorCapturedCreates(
             if (intent != null && ((!receiving && !systemCreatesEnabled(frame.scope)) || submission.reservation.intent != intent ||
                     captures.readOccurrenceContext(frame.scope, identity.localId) != intent ||
                     !store.matchesOccurrenceSource(intent, frame.occurrenceMaster, pendingMaster))) return false
-            val canonical = capturedCreateExpectation(submission, remote as? CalendarCreateSubmissionPort) ?: return false
+            suspend fun open() = capturedCreateExpectation(submission, remote as? CalendarCreateSubmissionPort)
+            val canonical = (if (expectation == null) open() else expectation.read(submission, ::open)) ?: return false
             return CapturedCreateDispatchIdentity.of(submission) == identity &&
                 canonical == original.change.content && captures.readSubmission(frame.scope, identity.localId) == submission &&
                 journal.capturedBinding(identity) == attachment.binding &&

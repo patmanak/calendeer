@@ -22,6 +22,21 @@ internal suspend fun capturedCreateExpectation(submission: LocalCreateSubmission
     return canonical.takeIf { it == opened }
 }
 
+/** One personal submission holds the import lock while its adapter owns the auth lock.
+ * Only reuse the canonical contents of the exact capsule opened before entering the adapter. */
+internal class SubmissionHandoffExpectation {
+    private var verified: Pair<LocalCreateSubmission, EventContent>? = null
+    private var localOnly = false
+
+    fun finishPreflight() { localOnly = true }
+
+    suspend fun read(submission: LocalCreateSubmission, open: suspend () -> EventContent?): EventContent? {
+        verified?.let { (original, content) -> return content.takeIf { original == submission } }
+        if (localOnly) return null
+        return open()?.also { verified = submission to it }
+    }
+}
+
 internal suspend fun CalendarProjection.inspectCapturedIntent(intent: LocalCreateIntent): OwnedLocalEditSnapshot? =
     if (intent.occurrence != null) null
     else if (intent.series == null) inspectStampedSimpleCreate(intent.reservation.scope, intent.reservation.localId)

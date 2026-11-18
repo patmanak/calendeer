@@ -22,7 +22,7 @@ internal class ImportCoordinatorEditAccess(
     private val systemCreatesEnabled: (CalendarScope) -> Boolean,
     private val selected: (CalendarScope) -> Boolean,
     private val capturedRawHold: suspend (CalendarScope) -> CapturedProjectionHold,
-    private val currentSystemTitleHandoff: suspend (CapturedCreateHandoffRecord, LocalEditIntent, () -> Boolean) -> Boolean,
+    private val currentSystemTitleHandoff: suspend (CapturedCreateHandoffRecord, LocalEditIntent, Access) -> Boolean,
 ) {
     /** Current native contents only. The caller retains the observed role and typed SQL proof. */
     suspend fun currentEditNativeSource(intent: LocalEditIntent, role: CapturedCreateHandoffRecord?,
@@ -48,7 +48,7 @@ internal class ImportCoordinatorEditAccess(
             else if (personal || SystemPersonalEditProfile.requiresExtendedSnapshot(intent)) projection.captureOwnedPersonalEdit(target, intent.base)
             else projection.captureOwnedSimpleEdit(target, intent.base)
         }?.content else {
-            if (!access.read { currentSystemTitleHandoff(role, intent, access::active) }) return false
+            if (!access.read { currentSystemTitleHandoff(role, intent, access) }) return false
             val snapshot = if (detached != null) access.read { projection.captureDetachedHandoffCurrent(role.frame, detached) }
                 else (access.read { projection.captureCapturedHandoffCurrent(role.frame) } as? CapturedHandoffCurrentObservation.Supported)?.snapshot
             snapshot?.takeIf { it.frame == role.frame && !it.deleted }?.content
@@ -64,7 +64,7 @@ internal class ImportCoordinatorEditAccess(
         if (!sql()) return false
         val role = access.read { store.capturedHandoff(target, event) }
         if (!currentEditNativeSource(intent, role, access, personal)) return false
-        if (role != null && !access.read { currentSystemTitleHandoff(role, intent, access::active) }) return false
+        if (role != null && !access.read { currentSystemTitleHandoff(role, intent, access) }) return false
         val after = access.read { capturedRawHold(target) }
         if (after.scopeBlocked || (role == null && after.holds(event)) ||
             access.read { store.capturedHandoff(target, event) } != role) return false
@@ -81,7 +81,7 @@ internal class ImportCoordinatorEditAccess(
             val hold = access.read { capturedRawHold(target) }
             if (role != null || hold.scopeBlocked || hold.holds(event)) return false
         } else if (role == null || role != CapturedCreateHandoffRecord(frame, CapturedCreateHandoffState.RELEASED, waiting = true) ||
-            !access.read { currentSystemTitleHandoff(role, intent, access::active) }) return false
+            !access.read { currentSystemTitleHandoff(role, intent, access) }) return false
         return true
     }
 
@@ -92,6 +92,7 @@ internal class ImportCoordinatorEditAccess(
         private val operation: kotlin.coroutines.CoroutineContext,
         private val sendingEnabled: (CalendarScope) -> Boolean) {
         private val closed = AtomicBoolean(false)
+        var handoffExpectation: SubmissionHandoffExpectation? = null
         fun close() { closed.set(true) }
         fun active(): Boolean {
             operation.ensureActive()

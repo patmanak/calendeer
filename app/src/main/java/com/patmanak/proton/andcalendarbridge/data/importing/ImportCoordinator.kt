@@ -118,7 +118,11 @@ class ImportCoordinator(
         currentAccount = { createAccount.get() }, authenticated = { authenticated },
         hasCalendarPermissions = ::hasCalendarPermissions, systemCreatesEnabled = systemCreatesEnabled,
         selected = { target -> state.value.selections.any { it.scope == target && it.enabled && it.available } },
-        capturedRawHold = ::capturedRawHold, currentSystemTitleHandoff = ::currentSystemTitleHandoff,
+        capturedRawHold = ::capturedRawHold, currentSystemTitleHandoff = { role, intent, access ->
+            titleWrites.currentSystemTitleHandoff(role, intent, access::active) { frame, active ->
+                capturedCreates.handoffSource(frame, active, access.handoffExpectation)
+            }
+        },
     )
 
     private val nativeCalendars by lazy { ImportCoordinatorNativeCalendars(store, projection, mutex,
