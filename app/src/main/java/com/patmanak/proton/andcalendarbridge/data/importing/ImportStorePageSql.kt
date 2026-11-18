@@ -303,7 +303,11 @@ internal object ImportStorePageState {
             " + COALESCE((SELECT SUM(COALESCE(length(CAST(payload AS BLOB)),0)+COALESCE(length(CAST(adapter AS BLOB)),0)+COALESCE(length(CAST(revision AS BLOB)),0)+128) FROM conflict_observations),0)", null).use {
             check(it.moveToFirst()); it.getLong(0)
         }
-        if (bytes > ImportStore.STAGING_BUDGET_BYTES) throw ImportCapacityException()
+        val families = if (db.version < 28) 0L else db.rawQuery("SELECT " +
+            listOf("local_edits", "personal_edit_preparations", "conflict_archives").joinToString(" + ") {
+                "COALESCE((SELECT SUM(length(CAST(detached_family AS BLOB))) FROM $it),0)"
+            }, null).use { it.moveToFirst(); it.getLong(0) }
+        if (bytes + families > ImportStore.STAGING_BUDGET_BYTES) throw ImportCapacityException()
     }
 
     fun requireKnown(db: SQLiteDatabase, scope: CalendarScope) {

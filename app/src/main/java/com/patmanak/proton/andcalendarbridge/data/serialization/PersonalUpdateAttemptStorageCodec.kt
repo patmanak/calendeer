@@ -32,8 +32,9 @@ object PersonalUpdateAttemptStorageCodec {
         require(bytes.size <= MAX_CAPSULE_BYTES)
         val reader = Reader(ByteBuffer.wrap(bytes))
         TAG.forEach { require(reader.tag() == it.code) }
-        val schema = reader.integer().also { require(it == SCHEMA || it == 3) }
+        val schema = reader.integer().also { require(it in SCHEMA..4) }
         val series = schema == 3
+        val detached = schema == 4
         val id = MutationId(reader.string(ID_BYTES))
         val scope = CalendarScope(AccountId(reader.string(ID_BYTES)), CalendarId(reader.string(ID_BYTES)), reader.long())
         val owner = MutationId(reader.string(ID_BYTES))
@@ -41,8 +42,11 @@ object PersonalUpdateAttemptStorageCodec {
         require(reader.tag() == 1) // Retained local observation is explicitly PAUSED.
         val event = EventId(reader.string(ID_BYTES))
         val revision = Revision(reader.string(ID_BYTES))
-        val base = RemoteChange.Upsert(event, revision, reader.content(series))
-        val replacement = reader.content(series)
+        val base = if (detached) reader.change() else RemoteChange.Upsert(event, revision, reader.content(series))
+        val local = if (detached) reader.change() else base.copy(content = reader.content(series))
+        require(base.eventId == event && base.revision == revision && local == base.copy(content = local.content))
+        val replacement = local.content
+        val family = if (detached) DetachedEditStorageCodec.decode(reader.string(PAYLOAD_BYTES)) else null
         val timestamp = reader.instant()
         val preparationFormat = reader.format()
         val preparationPayload = reader.string(PAYLOAD_BYTES)
@@ -60,8 +64,9 @@ object PersonalUpdateAttemptStorageCodec {
         }
         require(reader.finished())
         val intent = LocalEditIntent(owner, scope, observationFormat, base, replacement, LocalEditState.PAUSED,
-            if (series) SeriesEditProfile.of(base.content, replacement) else null)
-        val preparation = if (series) PersonalEditPreparation.forSeries(intent, timestamp, preparationFormat, preparationPayload)
+            if (series) SeriesEditProfile.of(base.content, replacement) else null, family)
+        val preparation = if (detached) PersonalEditPreparation.detached(intent, timestamp, preparationFormat, preparationPayload)
+            else if (series) PersonalEditPreparation.forSeries(intent, timestamp, preparationFormat, preparationPayload)
             else PersonalEditPreparation(intent, timestamp, preparationFormat, preparationPayload)
         PersonalUpdateAttemptRecord(id, preparation, requestFormat, requestPayload, state, evidence)
     }
@@ -69,14 +74,21 @@ object PersonalUpdateAttemptStorageCodec {
     /** Stable schema-two order. All tags are literals, independent of Kotlin enum ordering. */
     private fun write(writer: Writer, record: PersonalUpdateAttemptRecord) = with(writer) {
         val preparation = record.preparation
-        TAG.forEach { tag(it.code) }; integer(if (preparation.isSeries) 3 else SCHEMA)
+        TAG.forEach { tag(it.code) }; integer(if (preparation.isDetached) 4 else if (preparation.isSeries) 3 else SCHEMA)
         val intent = preparation.intent
         string(record.id.value, ID_BYTES)
         string(intent.scope.account.value, ID_BYTES); string(intent.scope.calendar.value, ID_BYTES)
         long(intent.scope.generation); string(intent.id.value, ID_BYTES); format(intent.format)
         require(intent.state == LocalEditState.PAUSED); tag(1)
         string(intent.base.eventId.value, ID_BYTES); string(intent.base.revision.value, ID_BYTES)
-        content(intent.base.content, preparation.isSeries); content(intent.content, preparation.isSeries); instant(preparation.timestamp)
+        if (preparation.isDetached) {
+            string(PersonalUpdateAcknowledgementCodec.encodeChange(intent.base), PAYLOAD_BYTES)
+            string(PersonalUpdateAcknowledgementCodec.encodeChange(intent.base.copy(content = intent.content)), PAYLOAD_BYTES)
+            string(DetachedEditStorageCodec.encode(requireNotNull(intent.detachedProfile)), PAYLOAD_BYTES)
+        } else {
+            content(intent.base.content, preparation.isSeries); content(intent.content, preparation.isSeries)
+        }
+        instant(preparation.timestamp)
         format(preparation.format); string(preparation.protectedPayload, PAYLOAD_BYTES)
         format(record.format); string(record.protectedPayload, PAYLOAD_BYTES)
         tag(when (record.state) {
@@ -171,6 +183,12 @@ object PersonalUpdateAttemptStorageCodec {
             val count = integer().also { require(it in 0..5) }
             val details = EventDetails(reminders = List(count) { EventReminder(integer()) })
             return EventContent(title, time, description, location, colorRgb = color, details = details, recurrence = recurrence)
+        }
+        fun change(): RemoteChange.Upsert {
+            val payload = string(PAYLOAD_BYTES)
+            val change = PersonalUpdateAcknowledgementCodec.decodeChange(payload) as RemoteChange.Upsert
+            require(PersonalUpdateAcknowledgementCodec.encodeChange(change) == payload)
+            return change
         }
         fun finished() = !input.hasRemaining()
     }

@@ -1,6 +1,7 @@
 package com.patmanak.proton.andcalendarbridge.data.importing
 
 import android.content.ContentValues
+import com.patmanak.proton.andcalendarbridge.data.serialization.DetachedEditStorageCodec
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
@@ -66,28 +67,28 @@ internal class ConflictArchiveSql(private val db: SQLiteDatabase, private val ch
             val local = decodeChange(archiveString(row, 7)) as? RemoteChange.Upsert ?: error("Invalid conflict capture")
             check(base.eventId == ref.eventId && local.eventId == ref.eventId && local.revision == base.revision) { "Invalid conflict binding" }
             val profile = readLocalEditProfile(row, 8, base, local)
-            validateConflictCapture(ref, format, base, local.content, profile)
-            ConflictArchiveDetail(ref, format, base, local.content, profile)
+            val detached = readDetachedFamily(row, 9)
+            validateConflictCapture(ref, format, base, local.content, profile, detached)
+            ConflictArchiveDetail(ref, format, base, local.content, profile, detached)
         }
     }
     private fun validateConflictCapture(ref: ConflictArchiveRef, format: AdapterFormat, base: RemoteChange.Upsert,
-        local: EventContent, profile: SeriesEditProfile?) {
-        if (ref.kind == MutationKind.UPDATE) LocalEditIntent(ref.mutationId, ref.scope, format, base, local, LocalEditState.CONFLICT, profile)
+        local: EventContent, profile: SeriesEditProfile?, detached: DetachedEditProfile?) {
+        if (ref.kind == MutationKind.UPDATE) LocalEditIntent(ref.mutationId, ref.scope, format, base, local, LocalEditState.CONFLICT, profile, detached)
         else {
-            require(profile == null)
+            require(profile == null && detached == null)
             LocalDeleteIntent(ref.mutationId, ref.scope, format, base, local, LocalEditState.CONFLICT)
         }
     }
     /** Pre-26 migration backfill has only the frozen simple shape; never infer a series there. */
     private fun profileColumn(table: String): String {
-        val found = db.rawQuery("PRAGMA table_info($table)", null).use { columns ->
-            var exists = false
-            while (columns.moveToNext()) if (columns.getString(1) == "edit_profile") exists = true
-            exists
+        val columns = db.rawQuery("PRAGMA table_info($table)", null).use { rows ->
+            buildSet { while (rows.moveToNext()) add(rows.getString(1)) }
         }
-        if (found) return "edit_profile"
-        check(db.version < 26) { "Missing conflict capture profile" }
-        return "1"
+        check("edit_profile" in columns || db.version < 26) { "Missing conflict capture profile" }
+        check("detached_family" in columns || db.version < 28) { "Missing detached capture profile" }
+        val profile = if ("edit_profile" in columns) "edit_profile" else "1"
+        return if ("detached_family" in columns) "$profile,$detachedFamilyColumn" else "$profile,NULL"
     }
     private fun readConflictObservation(ref: ConflictArchiveRef, id: Long): ConflictObservation = stagedQuery(db,
         "SELECT ${archiveText("kind", 16)},${archiveText("origin", 16)},${archiveText("observed_at", 64)}," +
@@ -134,8 +135,9 @@ internal class ConflictArchiveSql(private val db: SQLiteDatabase, private val ch
                 val local = decodeChange(archiveString(row, 5)) as? RemoteChange.Upsert ?: error("Invalid conflict capture")
                 check(base.eventId == event && local.eventId == event && local.revision == base.revision)
                 val profile = readLocalEditProfile(row, 7, base, local)
-                validateConflictCapture(ref, format, base, local.content, profile)
-                ConflictArchiveDetail(ref, format, base, local.content, profile)
+                val detached = readDetachedFamily(row, 8)
+                validateConflictCapture(ref, format, base, local.content, profile, detached)
+                ConflictArchiveDetail(ref, format, base, local.content, profile, detached)
             }
         } ?: return@archiveRead null
         val existing = db.rawQuery("SELECT id FROM conflict_archives WHERE scope=? AND mutation=?", arrayOf(key(scope), owner.ref.mutationId.value))
@@ -143,7 +145,7 @@ internal class ConflictArchiveSql(private val db: SQLiteDatabase, private val ch
         if (existing != null) {
             val retained = checkNotNull(readConflictArchive(owner.ref.copy(id = existing)))
             check(retained.format == owner.format && retained.base == owner.base && retained.local == owner.local &&
-                retained.seriesProfile == owner.seriesProfile) { "Conflict archive is immutable" }
+                retained.seriesProfile == owner.seriesProfile && retained.detachedProfile == owner.detachedProfile) { "Conflict archive is immutable" }
             return@archiveRead existing
         }
         val base = encodeChange(owner.base).also(::requirePreparationSnapshotBudget)
@@ -152,6 +154,7 @@ internal class ConflictArchiveSql(private val db: SQLiteDatabase, private val ch
             put("scope", key(scope)); put("event", event.value); put("mutation", owner.ref.mutationId.value); put("kind", owner.ref.kind.name)
             put("adapter", owner.format.id); put("version", owner.format.version); put("base", base); put("local", local)
             if (owner.seriesProfile != null) put("edit_profile", 2)
+            owner.detachedProfile?.let { put("detached_family", DetachedEditStorageCodec.encode(it)) }
         })
         var observed = false
         stagedQuery(db, "SELECT ${archiveText("payload")} FROM records WHERE scope=? AND event=?", arrayOf(key(scope), event.value)).use { row ->

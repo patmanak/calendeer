@@ -1,6 +1,7 @@
 package com.patmanak.proton.andcalendarbridge.data.importing
 
 import android.content.ContentValues
+import com.patmanak.proton.andcalendarbridge.data.serialization.DetachedEditStorageCodec
 import com.patmanak.proton.andcalendarbridge.data.importing.ImportStoreCapturedSql.readCapturedHandoff
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
@@ -196,13 +197,14 @@ internal class ImportStoreLocalMutationSql(
     fun readBaseline(db: SQLiteDatabase, scope: CalendarScope, eventId: EventId): RemoteChange.Upsert? =
         readProjectionBase(db, scope, eventId)?.change
     fun readLocalEdit(db: SQLiteDatabase, scope: CalendarScope, eventId: EventId): LocalEditIntent? =
-        db.rawQuery("SELECT mutation,adapter,version,base,local,state,edit_profile FROM local_edits WHERE scope=? AND event=? AND kind='UPDATE'",
+        stagedQuery(db, "SELECT mutation,adapter,version,base,local,state,edit_profile,$detachedFamilyColumn FROM local_edits WHERE scope=? AND event=? AND kind='UPDATE'",
             arrayOf(key(scope), eventId.value)).use { row -> if (!row.moveToFirst()) null else {
             val base = decodeChange(row.getString(3)) as RemoteChange.Upsert
             val local = decodeChange(row.getString(4)) as RemoteChange.Upsert
             require(base.eventId == eventId && local.eventId == eventId && local.revision == base.revision)
             LocalEditIntent(MutationId(row.getString(0)), scope, AdapterFormat(row.getString(1), row.getInt(2)),
-                base, local.content, LocalEditState.valueOf(row.getString(5)), readLocalEditProfile(row, 6, base, local))
+                base, local.content, LocalEditState.valueOf(row.getString(5)), readLocalEditProfile(row, 6, base, local),
+                readDetachedFamily(row, 7))
         } }
     fun readLocalDelete(db: SQLiteDatabase, scope: CalendarScope, eventId: EventId): LocalDeleteIntent? =
         db.rawQuery("SELECT mutation,adapter,version,base,local,state FROM local_edits WHERE scope=? AND event=? AND kind='DELETE'",
@@ -336,8 +338,8 @@ internal class ImportStoreLocalMutationSql(
             arrayOf(key(scope),event.value,intent.id.value)) == 1
     }
 
-    fun captureLocalEdit(db: SQLiteDatabase, intent: LocalEditIntent, series: Boolean = false): LocalEditIntent = run {
-        require((intent.seriesProfile != null) == series) { "Mismatched local observation profile" }
+    fun captureLocalEdit(db: SQLiteDatabase, intent: LocalEditIntent, series: Boolean = false, detached: Boolean = false): LocalEditIntent = run {
+        require((intent.seriesProfile != null) == series && (intent.detachedProfile != null) == detached) { "Mismatched local observation profile" }
         require(intent.state == LocalEditState.PAUSED) { "Caller cannot declare conflict state" }
         check(isAvailable(db, intent.scope) && db.rawQuery("SELECT enabled FROM calendars WHERE scope=?",
             arrayOf(key(intent.scope))).use { it.moveToFirst() && it.getInt(0) != 0 }) { "Inactive local capture scope" }
@@ -357,6 +359,7 @@ internal class ImportStoreLocalMutationSql(
         db.insertOrThrow("local_edits", null, ContentValues().apply {
             put("kind", "UPDATE")
             put("edit_profile", if (series) 2 else 1)
+            intent.detachedProfile?.let { put("detached_family", DetachedEditStorageCodec.encode(it)) }
             put("scope", key(intent.scope)); put("mutation", intent.id.value); put("event", intent.base.eventId.value)
             put("adapter", intent.format.id); put("version", intent.format.version); put("base", encodeChange(intent.base))
             put("local", encodeChange(intent.base.copy(content = intent.content))); put("state", captured.state.name)
@@ -424,6 +427,9 @@ internal class ImportStoreLocalMutationSql(
         val scope = receipt.intent.scope
         val event = receipt.intent.base.eventId
         if (hasForeignLocalPreparation(db, scope, event, "personal_edit_preparations")) return false
+        receipt.intent.detachedProfile?.let { family ->
+            if (DetachedEditFamilySql.read(db, scope, receipt.intent.base, receipt.projection.change) != family) return false
+        }
         val frame = receipt.handoff ?: return ordinaryUpdateAcknowledgement(db, receipt.intent, receipt.handoff)
         if (!activeProjectionScope(db, scope) || !acknowledgementFormatMatches(db, scope, receipt.intent.format) ||
             hasRawEventRow(db, "projection_receipts", scope, event)) return false

@@ -43,6 +43,41 @@ class SeriesEditStoreDeviceTest {
         }
     }
 
+    @Test fun detachedPreparationAndAcknowledgementKeepTheFamilyAfterReopenAndRejectSiblingDrift() = fixture { store, name ->
+        fun member(id: String, day: Int) = base.copy(eventId = EventId(id), content = base.content.copy(
+            recurrence = EventRecurrence(base.content.recurrence!!.uid, original = RecurrencePoint.AllDay(LocalDate.of(2030, 4, day)))))
+        val child = member("child", 2)
+        val sibling = member("sibling", 3)
+        store.transaction(scope) {
+            checkpoint = PageCheckpoint(scope, format, traversalComplete = true)
+            for (event in listOf(child, sibling)) { putRemote(event); putProjection(ProjectionIntent(scope, event)) }
+        }
+        for (event in listOf(child, sibling)) assertEquals(1, store.acknowledge(ProjectionIntent(scope, event)))
+        val profile = DetachedEditProfile(base, listOf(sibling))
+        assertEquals(profile, store.detachedEditProfile(scope, child))
+        val local = LocalEditIntent(MutationId("edit-child"), scope, format, child, child.content.copy(title = "Edited child"),
+            detachedProfile = profile)
+        assertEquals(local, store.captureDetachedEdit(local))
+        val preparation = PersonalEditPreparation.detached(local, java.time.Instant.parse("2030-04-01T12:00:00Z"),
+            AdapterFormat("detached-preparation-fixture", 4), "protected-child")
+        assertEquals(PersonalPreparationAdmission.STORED, store.retainCurrentPersonalPreparation(preparation))
+        val work = PersonalUpdateAttemptRecord(MutationId("child-request"), preparation, AdapterFormat("child-wire-fixture", 4),
+            "protected-request", PersonalUpdateAttemptState.OUTCOME_UNKNOWN)
+        val remote = child.copy(revision = Revision("verified-child"), content = local.content)
+        val proof = PersonalUpdateVerifiedResult.of(work, PersonalUpdateSubmissionObservation.Verified(work, remote))
+        val ack = checkNotNull(store.preparePersonalUpdateAcknowledgement(proof))
+        store.close()
+        ImportStore(context, name).use { reopened ->
+            assertEquals(local, reopened.localEdit(scope, child.eventId))
+            assertEquals(local, reopened.personalEditPreparation(scope, child.eventId)!!.intent)
+            assertEquals(ack.record, reopened.personalUpdateAcknowledgement(scope, child.eventId, work.id))
+            reopened.transaction(scope) { putRemote(sibling.copy(revision = Revision("sibling-changed"))) }
+            assertEquals(PersonalPreparationAdmission.CONFLICT, reopened.assessPersonalPreparation(local))
+            assertFalse(reopened.restorePersonalUpdateAcknowledgement(AppliedPersonalUpdateAcknowledgement(ack.record.receipt)))
+            assertEquals(child, reopened.projectedBaseline(scope, child.eventId))
+        }
+    }
+
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private val scope = CalendarScope(AccountId("series-edit-fixture"), CalendarId("calendar"), 0)
     private val format = AdapterFormat("series-edit-fixture", 1)
@@ -123,7 +158,7 @@ class SeriesEditStoreDeviceTest {
     @Test fun migrationFromIndependentVersionTwentyFiveKeepsEveryHistoricalByteAndDefaultsToSimple() = legacy { name, before ->
         ImportStore(context, name).use { store ->
             val db = store.writableDatabase
-            assertEquals(27, db.version); assertEquals(before, rows(db))
+            assertEquals(28, db.version); assertEquals(before, rows(db))
             db.rawQuery("SELECT edit_profile FROM local_edits", null).use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
             db.rawQuery("SELECT base,local,edit_profile FROM conflict_archives", null).use {
                 assertTrue(it.moveToFirst()); assertEquals(before.single()[5], it.getString(0))
@@ -146,7 +181,7 @@ class SeriesEditStoreDeviceTest {
                 while (columns.moveToNext()) assertNotEquals("edit_profile", columns.getString(1))
             }
         }
-        ImportStore(context, name).use { assertEquals(27, it.readableDatabase.version); assertEquals(before, rows(it.readableDatabase)) }
+        ImportStore(context, name).use { assertEquals(28, it.readableDatabase.version); assertEquals(before, rows(it.readableDatabase)) }
     }
     private fun rows(db: SQLiteDatabase) = db.rawQuery("SELECT scope,mutation,event,adapter,version,base,local,state,kind FROM local_edits ORDER BY event", null).use {
         buildList { while (it.moveToNext()) add((0 until it.columnCount).map { index -> it.getString(index) }) }
@@ -169,6 +204,9 @@ class SeriesEditStoreDeviceTest {
                     arrayOf<Any>(key, scope.account.value, scope.calendar.value, scope.generation, "Legacy fixture"))
                 db.execSQL("CREATE TABLE local_edits(scope TEXT NOT NULL,mutation TEXT NOT NULL,event TEXT NOT NULL,adapter TEXT NOT NULL,version INTEGER NOT NULL,base TEXT NOT NULL,local TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('PAUSED','CONFLICT')),kind TEXT NOT NULL DEFAULT 'UPDATE' CHECK(kind IN ('UPDATE','DELETE')),PRIMARY KEY(scope,mutation),UNIQUE(scope,event))")
                 db.execSQL("CREATE TABLE conflict_archives(id INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT NOT NULL,event TEXT NOT NULL,mutation TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('UPDATE','DELETE')),adapter TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>0),base TEXT NOT NULL,local TEXT NOT NULL,UNIQUE(scope,mutation))")
+                db.execSQL("CREATE TABLE personal_edit_preparations(scope TEXT NOT NULL,mutation TEXT NOT NULL,event TEXT NOT NULL," +
+                    "adapter TEXT NOT NULL,version INTEGER NOT NULL,base TEXT NOT NULL,local TEXT NOT NULL,state TEXT NOT NULL,timestamp TEXT NOT NULL," +
+                    "prep_adapter TEXT NOT NULL,prep_version INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(scope,event),UNIQUE(scope,mutation))")
                 // Independent empty captured table from schema 25, required by the schema-27 rebuild.
                 db.execSQL("""CREATE TABLE captured_create_bases(scope TEXT NOT NULL,event TEXT NOT NULL,
                     account TEXT NOT NULL,calendar TEXT NOT NULL,generation INTEGER NOT NULL CHECK(generation>=0),

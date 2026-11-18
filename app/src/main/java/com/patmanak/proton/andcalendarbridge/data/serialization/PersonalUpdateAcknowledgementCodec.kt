@@ -2,6 +2,7 @@
 package com.patmanak.proton.andcalendarbridge.data.serialization
 
 import com.patmanak.proton.andcalendarbridge.sync.*
+import com.patmanak.proton.andcalendarbridge.data.outgoing.LocalCreateContentCodec
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -17,7 +18,11 @@ internal object PersonalUpdateAcknowledgementCodec {
         val receipt = value.snapshot()
         put("kind", "personal-update-acknowledgement")
         val attempt = receipt.attempt
-        put("schema", if (receipt.isSeries) 3 else if (receipt.handoff == null) 1 else 2)
+        put("schema", if (receipt.isDetached) 4 else if (receipt.isSeries) 3 else if (receipt.handoff == null) 1 else 2)
+        if (receipt.isDetached) {
+            put("family", JSONArray(DetachedEditStorageCodec.encode(requireNotNull(receipt.intent.detachedProfile))))
+            put("handoff", JSONObject.NULL)
+        }
         if (receipt.isSeries) { put("seriesProfile", 1); put("handoff", JSONObject.NULL) }
         put("attempt", JSONObject().apply {
             put("account", attempt.scope.account.value); put("calendar", attempt.scope.calendar.value); put("generation", attempt.scope.generation)
@@ -46,11 +51,12 @@ internal object PersonalUpdateAcknowledgementCodec {
             require(it in 1..Int.MAX_VALUE.toLong()); it.toInt()
         }
         val schema = integer(json, "schema")
-        require(schema in 1L..3L && integer(json, "protocol") == 1L)
+        require(schema in 1L..4L && integer(json, "protocol") == 1L)
+        val detached = schema == 4L
         val series = schema == 3L
         if (series) require(integer(json, "seriesProfile") == 1L)
         require(json.keys().asSequence().toSet() == setOf("kind", "schema", "attempt", "adapter", "version", "base", "local", "change", "nonce", "protocol") +
-            when (schema) { 2L -> setOf("handoff"); 3L -> setOf("handoff", "seriesProfile"); else -> emptySet() })
+            when (schema) { 2L -> setOf("handoff"); 3L -> setOf("handoff", "seriesProfile"); 4L -> setOf("handoff", "family"); else -> emptySet() })
         val attempt = json.getJSONObject("attempt")
         require(attempt.keys().asSequence().toSet() == setOf("account", "calendar", "generation", "id", "intent", "event", "revision",
             "adapter", "version", "preparationAdapter", "preparationVersion", "preparationFingerprint", "payloadFingerprint"))
@@ -63,11 +69,14 @@ internal object PersonalUpdateAcknowledgementCodec {
         val local = decodeChange(json.getJSONObject("local").toString()) as RemoteChange.Upsert
         require(local.eventId == base.eventId && local.revision == base.revision)
         val intent = LocalEditIntent(identity.localIntentId, scope, AdapterFormat(text(json, "adapter"), version(json, "version")), base, local.content,
-            seriesProfile = if (series) SeriesEditProfile.of(base.content, local.content) else null)
+            seriesProfile = if (series) SeriesEditProfile.of(base.content, local.content) else null,
+            detachedProfile = if (detached) DetachedEditStorageCodec.decode(json.getJSONArray("family").toString()) else null)
         val change = decodeChange(json.getJSONObject("change").toString()) as RemoteChange.Upsert
-        val handoff = if (schema == 1L || (series && json.isNull("handoff"))) null else decodePersonalHandoffFrame(json.getJSONObject("handoff"))
+        val handoff = if (schema == 1L || (schema >= 3L && json.isNull("handoff"))) null
+            else decodePersonalHandoffFrame(json.getJSONObject("handoff"), detached)
         val projection = ProjectionReceipt(scope, intent.format, change, text(json, "nonce"), base)
-        val receipt = if (series) PersonalUpdateAcknowledgementReceipt.forSeries(identity, intent, projection, handoff).snapshot()
+        val receipt = if (detached) PersonalUpdateAcknowledgementReceipt.forDetached(identity, intent, projection, handoff).snapshot()
+            else if (series) PersonalUpdateAcknowledgementReceipt.forSeries(identity, intent, projection, handoff).snapshot()
             else PersonalUpdateAcknowledgementReceipt(identity, intent, projection, handoff).snapshot()
         // Re-encoding rejects extra event/detail fields, coercions and noncanonical metadata.
         require(encode(receipt) == payload)
@@ -91,13 +100,17 @@ internal object PersonalUpdateAcknowledgementCodec {
             put("attachmentNonce", attachment.nonce); put("attachmentProtocol", attachment.protocol)
             put("change", JSONObject(encodeChange(baseline.change)))
         })
+        baseline.occurrenceIntent?.let {
+            put("occurrence", JSONObject(LocalCreateContentCodec.encodeContent(it)))
+            put("master", JSONObject(encodeChange(requireNotNull(frame.occurrenceMaster))))
+        }
         put("ackNonce", frame.receipt.acknowledgement.nonce); put("ackProtocol", frame.receipt.acknowledgement.protocol)
         put("nonce", frame.receipt.nonce); put("protocol", frame.receipt.protocol)
         put("base", JSONObject(encodeChange(frame.base)))
         put("lastProjection", frame.lastProjection?.let { JSONObject(encodeHandoffProjection(it)) } ?: JSONObject.NULL)
     }
 
-    private fun decodePersonalHandoffFrame(json: JSONObject): CapturedCreateHandoffFrame {
+    private fun decodePersonalHandoffFrame(json: JSONObject, detached: Boolean): CapturedCreateHandoffFrame {
         fun text(source: JSONObject, field: String): String = source.get(field).let { require(it is String); it }
         fun integer(source: JSONObject, field: String): Long = source.get(field).let {
             require(it is Int || it is Long); (it as Number).toLong()
@@ -105,7 +118,8 @@ internal object PersonalUpdateAcknowledgementCodec {
         fun version(source: JSONObject, field: String): Int = integer(source, field).let {
             require(it in 1..Int.MAX_VALUE.toLong()); it.toInt()
         }
-        require(json.keys().asSequence().toSet() == setOf("origin", "ackNonce", "ackProtocol", "nonce", "protocol", "base", "lastProjection"))
+        require(json.keys().asSequence().toSet() == setOf("origin", "ackNonce", "ackProtocol", "nonce", "protocol", "base", "lastProjection") +
+            if (detached) setOf("occurrence", "master") else emptySet())
         val origin = json.getJSONObject("origin")
         require(origin.keys().asSequence().toSet() == setOf("account", "calendar", "generation", "attempt", "adapter", "version",
             "payloadFingerprint", "local", "capture", "captureAdapter", "captureVersion", "timestamp", "contentFingerprint", "fingerprintVersion",
@@ -119,13 +133,18 @@ internal object PersonalUpdateAcknowledgementCodec {
             AdapterFormat(text(origin, "captureAdapter"), version(origin, "captureVersion")), timestamp,
             text(origin, "contentFingerprint"), version(origin, "fingerprintVersion"))
         val binding = CapturedCreateBinding(capture, EventId(text(origin, "event")), Revision(text(origin, "revision")))
+        val occurrence = if (detached) {
+            val reservation = LocalCreateReservation(capture.captureId, capture.localId, scope, capture.captureFormat, timestamp)
+            LocalCreateContentCodec.decodeIntent(json.getJSONObject("occurrence").toString(), reservation).also { require(it.occurrence != null) }
+        } else null
         val baseline = CapturedCreateBaseline(CapturedCreateAttachmentReceipt(binding, text(origin, "attachmentNonce"),
-            version(origin, "attachmentProtocol")), decodeChange(origin.getJSONObject("change").toString()) as RemoteChange.Upsert)
+            version(origin, "attachmentProtocol")), decodeChange(origin.getJSONObject("change").toString()) as RemoteChange.Upsert, occurrence)
         val acknowledgement = CapturedCreateAcknowledgementReceipt(baseline, text(json, "ackNonce"), version(json, "ackProtocol"))
         val receipt = CapturedCreateHandoffReceipt(acknowledgement, text(json, "nonce"), version(json, "protocol"))
         val base = decodeChange(json.getJSONObject("base").toString()) as RemoteChange.Upsert
         val last = if (json.isNull("lastProjection")) null else decodeHandoffProjection(scope, json.getJSONObject("lastProjection").toString())
-        return CapturedCreateHandoffFrame(receipt, base, last)
+        val master = if (detached) decodeChange(json.getJSONObject("master").toString()) as RemoteChange.Upsert else null
+        return CapturedCreateHandoffFrame(receipt, base, last, master)
     }
 
     private fun encodeHandoffProjection(receipt: ProjectionReceipt): String = JSONObject().apply {

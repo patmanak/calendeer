@@ -43,16 +43,29 @@ internal object ImportSchema {
         createConflictArchives(db)
         addEditProfile(db, "conflict_archives")
         createDeleteAcknowledgements(db)
+        addDetachedFamilies(db)
     }
     fun upgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int, checkCapacity: (SQLiteDatabase) -> Unit) {
-        check(oldVersion in 1..26 && newVersion in 25..27 && oldVersion < newVersion) { "Explicit import schema migration required" }
-        if (oldVersion < 25 || newVersion == 27) {
+        check(oldVersion in 1..27 && newVersion in 25..28 && oldVersion < newVersion) { "Explicit import schema migration required" }
+        if (oldVersion < 25 || (oldVersion < 27 && newVersion >= 27)) {
             if (oldVersion < 24) upgradeTo24(db, oldVersion, 24, checkCapacity)
             CapturedCreateSchemaMigration.rebuild(db, listOf("captured_create_bases")) { createCapturedBases(db, newVersion >= 27) }
         }
         if (oldVersion < 26 && newVersion >= 26) {
             addLocalEditProfile(db)
             addEditProfile(db, "conflict_archives")
+        }
+        if (newVersion >= 28) addDetachedFamilies(db)
+    }
+
+    private fun addDetachedFamilies(db: SQLiteDatabase) {
+        for (table in listOf("local_edits", "personal_edit_preparations", "conflict_archives")) {
+            val exists = db.rawQuery("PRAGMA table_info($table)", null).use { columns ->
+                generateSequence { if (columns.moveToNext()) columns.getString(1) else null }.any { it == "detached_family" }
+            }
+            val kindCheck = if (table == "personal_edit_preparations") "" else " AND kind='UPDATE' AND edit_profile=1"
+            if (!exists) db.execSQL("ALTER TABLE $table ADD COLUMN detached_family TEXT " +
+                "CHECK(detached_family IS NULL OR (typeof(detached_family)='text'$kindCheck))")
         }
     }
     private fun addLocalEditProfile(db: SQLiteDatabase) = addEditProfile(db, "local_edits")

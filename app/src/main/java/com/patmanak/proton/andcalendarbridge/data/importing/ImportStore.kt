@@ -38,7 +38,7 @@ enum class LocalTimePreparationAdmission { ELIGIBLE, STORED, HISTORICAL, INACTIV
 enum class PersonalPreparationAdmission { ELIGIBLE, STORED, HISTORICAL, INACTIVE, UNQUALIFIED, CONFLICT }
 
 class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
-    SQLiteOpenHelper(context, name, null, 27), SyncStore {
+    SQLiteOpenHelper(context, name, null, 28), SyncStore {
     private val lock = Mutex()
     /** Derived read-only status; never changes an intent, capsule or acknowledgement. */
     suspend fun hasUnsupportedLegacyUpdates(scope: CalendarScope): Boolean {
@@ -379,6 +379,12 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
         ImportStoreCapturedSql.retainCapturedHandoffLocalChange(db, snapshot, mutation, ::conflicts, series = true)
     }
 
+    suspend fun retainCapturedHandoffDetachedEdit(snapshot: CapturedHandoffCurrent, mutation: MutationId,
+        profile: DetachedEditProfile): LocalEditState? = stagingMutation(snapshot.frame.scope) { db ->
+        ImportStoreCapturedSql.retainCapturedHandoffLocalChange(db, snapshot, mutation, ::conflicts, detached = profile)
+            .also { checkStagingCapacity(db) }
+    }
+
     /** Origin decoding deliberately does not compare projection_bases, which advances after transfer. */
     /** Persist before Provider apply. Preparation alone is never evidence that the row was written. */
     suspend fun prepareProjection(intent: ProjectionIntent, format: AdapterFormat,
@@ -697,7 +703,7 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
     }
     /** Capture and projection suppression share one database transaction. No dispatch/reset exists. */
     suspend fun captureLocalEdit(intent: LocalEditIntent): LocalEditIntent {
-        require(intent.seriesProfile == null) { "Series observation requires its explicit storage profile" }
+        require(intent.seriesProfile == null && intent.detachedProfile == null) { "Recurring observation requires its explicit storage profile" }
         return stagingMutation(intent.scope) { db -> localMutations.captureLocalEdit(db, intent) }
     }
 
@@ -707,6 +713,18 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
         return stagingMutation(frozen.scope) { db ->
             projection.requireDirectProjection(db, frozen.scope, frozen.base.eventId)
             localMutations.captureLocalEdit(db, frozen, series = true)
+        }
+    }
+
+    suspend fun detachedEditProfile(scope: CalendarScope, child: RemoteChange.Upsert): DetachedEditProfile? =
+        stagingMutation(scope) { db -> DetachedEditFamilySql.read(db, scope, child) }
+
+    suspend fun captureDetachedEdit(intent: LocalEditIntent): LocalEditIntent {
+        val frozen = DetachedEditCandidate(intent).intent
+        return stagingMutation(frozen.scope) { db ->
+            projection.requireDirectProjection(db, frozen.scope, frozen.base.eventId)
+            require(DetachedEditFamilySql.read(db, frozen.scope, frozen.base) == frozen.detachedProfile)
+            localMutations.captureLocalEdit(db, frozen, detached = true).also { checkStagingCapacity(db) }
         }
     }
 

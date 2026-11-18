@@ -8,6 +8,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalUpdateStorageCodecTest {
+    @Test fun detachedUnknownRestoresTheExactChildAndOtherMembersUnderItsOwnSchema() {
+        val master = intent.base.copy(eventId = EventId("master"), content = original.copy(
+            recurrence = EventRecurrence("family", "FREQ=DAILY;COUNT=3")), personalSeriesEditorEligible = true)
+        fun child(id: String, day: Long) = intent.base.copy(eventId = EventId(id), content = original.copy(
+            recurrence = EventRecurrence("family", original = RecurrencePoint.Timed(stamp.plusSeconds(day * 86400)))))
+        val base = child("middle", 1)
+        val family = DetachedEditProfile(master, listOf(child("last", 2)))
+        val observed = intent.copy(base = base, content = base.content.copy(title = "Second edit"), detachedProfile = family)
+        val wire = PersonalUpdateAttemptRecord(MutationId("child-request"), PersonalEditPreparation.detached(observed, stamp,
+            AdapterFormat("child-preparation", 4), "sealed-preparation"), AdapterFormat("child-request", 4),
+            "sealed-request", PersonalUpdateAttemptState.OUTCOME_UNKNOWN, "response-evidence")
+        val bytes = PersonalUpdateAttemptStorageCodec.encode(wire)
+        val offset = "CALENDAR_PERSONAL_UPDATE_ATTEMPT".length
+        assertEquals(4, java.nio.ByteBuffer.wrap(bytes).getInt(offset))
+        assertEquals(wire, PersonalUpdateAttemptStorageCodec.decode(bytes))
+        val downgraded = bytes.copyOf().also { java.nio.ByteBuffer.wrap(it).putInt(offset, 3) }
+        refused { PersonalUpdateAttemptStorageCodec.decode(downgraded) }
+        val result = PersonalUpdateVerifiedResult.of(wire, PersonalUpdateSubmissionObservation.Verified(wire,
+            base.copy(revision = Revision("after"), content = observed.content)))
+        val ack = PersonalUpdateAcknowledgementReceipt.of(result, "11111111-2222-3333-4444-555555555555")
+        assertEquals(ack, PersonalUpdateAcknowledgementCodec.decode(PersonalUpdateAcknowledgementCodec.encode(ack)))
+
+        val originalMaster = master.copy(revision = Revision("earlier-master"))
+        val occurrence = OccurrenceEditCandidate(originalMaster, base.content.recurrence!!.original!!, base.content.copy(recurrence = null))
+        val reservation = LocalCreateReservation(MutationId("create-owner"),
+            LocalEventId("aaaaaaaa-0000-0000-0000-000000000004"), scope, intent.format, stamp)
+        val captured = LocalCreateIntent(reservation, base.content.copy(recurrence = null), occurrence = occurrence)
+        val create = CreateAttemptRecord(MutationId("create-attempt"), scope, AdapterFormat("create-wire", 5), "create-request")
+        val identity = CapturedCreateDispatchIdentity.ofOccurrence(create, captured)
+        val binding = CapturedCreateBinding(identity, base.eventId, base.revision)
+        val origin = CapturedCreateBaseline(CapturedCreateAttachmentReceipt(binding, "aaaaaaaa-0000-0000-0000-000000000001"), base, captured)
+        val proven = CapturedCreateAcknowledgementReceipt(origin, "aaaaaaaa-0000-0000-0000-000000000002")
+        val frame = CapturedCreateHandoffFrame(CapturedCreateHandoffReceipt(proven, "aaaaaaaa-0000-0000-0000-000000000003"),
+            base, occurrenceMaster = master)
+        val transferred = ack.copy(handoff = frame)
+        val restored = PersonalUpdateAcknowledgementCodec.decode(PersonalUpdateAcknowledgementCodec.encode(transferred))
+        assertEquals(transferred, restored)
+        assertEquals(originalMaster, restored.handoff!!.receipt.acknowledgement.baseline.occurrenceIntent!!.occurrence!!.master)
+        assertEquals(master, restored.handoff!!.occurrenceMaster)
+    }
+
     private fun seriesRecord(): PersonalUpdateAttemptRecord {
         val before = original.copy(recurrence = EventRecurrence("storage-series", "FREQ=DAILY;COUNT=3"))
         val after = intent.content.copy(recurrence = EventRecurrence("storage-series", "FREQ=DAILY;COUNT=5"))
@@ -16,6 +57,13 @@ class PersonalUpdateStorageCodecTest {
         return PersonalUpdateAttemptRecord(MutationId("series-wire"),
             PersonalEditPreparation.forSeries(local, stamp, AdapterFormat("fixture-series-prep", 3), "series-prepared"),
             AdapterFormat("fixture-series-wire", 3), "series-request", PersonalUpdateAttemptState.OUTCOME_UNKNOWN, "series-evidence")
+    }
+
+    @Test fun historicalSimpleAndSeriesCapsulesKeepTheirOriginalBytes() {
+        fun digest(record: PersonalUpdateAttemptRecord) = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(PersonalUpdateAttemptStorageCodec.encode(record)).joinToString("") { "%02x".format(it) }
+        assertEquals("783ce92daa0222e5886483cdbbbeba7927ea699b36025b4e026290cb976ccffb", digest(record()))
+        assertEquals("b6a1100f511b8dba618ea61e440cbf09fa6c824b68c97f3b3047464fb4383bd1", digest(seriesRecord()))
     }
 
     @Test fun seriesAttemptHasAnExplicitNewStorageSchemaAndUnknownHistoryStaysImmutable() {

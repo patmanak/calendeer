@@ -1,6 +1,7 @@
 package com.patmanak.proton.andcalendarbridge.data.importing
 
 import android.content.ContentValues
+import com.patmanak.proton.andcalendarbridge.data.serialization.DetachedEditStorageCodec
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
@@ -181,6 +182,9 @@ internal object ImportStoreLocalPreparations {
         if (owner != intent) return if (owner.state == LocalEditState.CONFLICT && owner.copy(state = LocalEditState.PAUSED) == intent)
             PersonalPreparationAdmission.CONFLICT else PersonalPreparationAdmission.UNQUALIFIED
         if (owner.state == LocalEditState.CONFLICT) return PersonalPreparationAdmission.CONFLICT
+        val family = intent.detachedProfile
+        if (family != null && DetachedEditFamilySql.read(db, target, intent.base) != family)
+            return PersonalPreparationAdmission.CONFLICT
         if (readBaseline(db, target, intent.base.eventId) != intent.base) return PersonalPreparationAdmission.UNQUALIFIED
         val remote = stagedQuery(db, "SELECT payload FROM records WHERE scope=? AND event=?",
             arrayOf(key(target), intent.base.eventId.value)).use { if (it.moveToFirst()) decodeChange(it.getString(0)) else null }
@@ -194,6 +198,7 @@ internal object ImportStoreLocalPreparations {
         checkStagingCapacity: (SQLiteDatabase) -> Unit) {
         val intent = value.intent
         db.insertOrThrow("personal_edit_preparations", null, ContentValues().apply {
+            intent.detachedProfile?.let { put("detached_family", DetachedEditStorageCodec.encode(it)) }
             put("scope", key(intent.scope)); put("mutation", intent.id.value); put("event", intent.base.eventId.value)
             put("adapter", intent.format.id); put("version", intent.format.version)
             put("base", base); put("local", local); put("state", intent.state.name)
@@ -206,7 +211,11 @@ internal object ImportStoreLocalPreparations {
         a.intent == b.intent && a.timestamp == b.timestamp && a.format == b.format && a.protectedPayload == b.protectedPayload
 
     fun supportedPersonalIntent(intent: LocalEditIntent): LocalEditIntent? = try {
-        (if (intent.seriesProfile != null) SeriesEditCandidate(intent).intent else PersonalEditCandidate(intent).intent).takeIf {
+        (when {
+            intent.detachedProfile != null -> DetachedEditCandidate(intent).intent
+            intent.seriesProfile != null -> SeriesEditCandidate(intent).intent
+            else -> PersonalEditCandidate(intent).intent
+        }).takeIf {
             !PersonalUpdateContentPolicy.sameSubmittedContent(it.base.content, it.content)
         }
     } catch (_: IllegalArgumentException) { null }
@@ -216,7 +225,7 @@ internal object ImportStoreLocalPreparations {
         try {
             stagedQuery(db, "SELECT ${archiveText("mutation", 4096)},${archiveText("adapter", 4096)},version," +
                 "${archiveText("base")},${archiveText("local")},${archiveText("state", 16)},${archiveText("timestamp", 40)}," +
-                "${archiveText("prep_adapter", 4096)},prep_version,${archiveText("payload")} FROM personal_edit_preparations WHERE scope=? AND event=?",
+                "${archiveText("prep_adapter", 4096)},prep_version,${archiveText("payload")},$detachedFamilyColumn FROM personal_edit_preparations WHERE scope=? AND event=?",
                 arrayOf(key(scope), eventId.value)).use { row ->
                 if (!row.moveToFirst()) null else {
                     val baseJson = archiveString(row, 3).also(::requirePreparationSnapshotBudget)
@@ -227,16 +236,19 @@ internal object ImportStoreLocalPreparations {
                     val owner = requireNotNull(readLocalPreparationOwner(db, scope, eventId))
                     val frozen = LocalEditIntent(MutationId(archiveString(row, 0)), scope,
                         AdapterFormat(archiveString(row, 1), preparationVersion(row, 2)), base, local.content,
-                        LocalEditState.valueOf(archiveString(row, 5)), owner.seriesProfile)
+                        LocalEditState.valueOf(archiveString(row, 5)), owner.seriesProfile, readDetachedFamily(row, 10))
                     val timestamp = Instant.parse(archiveString(row, 6))
                     require(timestamp.toString() == archiveString(row, 6)) { "Noncanonical local preparation time" }
                     val format = AdapterFormat(archiveString(row, 7), preparationVersion(row, 8))
-                    val preparation = if (owner.seriesProfile != null) {
+                    val preparation = if (frozen.detachedProfile != null) {
+                        require(format.version == 4)
+                        PersonalEditPreparation.detached(frozen, timestamp, format, archiveString(row, 9))
+                    } else if (owner.seriesProfile != null) {
                         require(format.version == 3)
                         PersonalEditPreparation.forSeries(frozen, timestamp, format, archiveString(row, 9))
                     } else PersonalEditPreparation(frozen, timestamp, format, archiveString(row, 9))
                     require(supportedPersonalIntent(preparation.intent) != null)
-                    require(owner?.copy(state = LocalEditState.PAUSED) == frozen) { "Local preparation owner mismatch" }
+                    require(owner.copy(state = LocalEditState.PAUSED) == frozen) { "Local preparation owner mismatch" }
                     preparation
                 }
             }
@@ -309,7 +321,7 @@ internal object ImportStoreLocalPreparations {
     fun readLocalPreparationOwner(db: SQLiteDatabase, scope: CalendarScope, eventId: EventId): LocalEditIntent? =
         try {
             stagedQuery(db, "SELECT ${archiveText("mutation", 4096)},${archiveText("adapter", 4096)},version," +
-                "${archiveText("base")},${archiveText("local")},${archiveText("state", 16)},${archiveText("kind", 16)},edit_profile FROM local_edits WHERE scope=? AND event=?",
+                "${archiveText("base")},${archiveText("local")},${archiveText("state", 16)},${archiveText("kind", 16)},edit_profile,$detachedFamilyColumn FROM local_edits WHERE scope=? AND event=?",
                 arrayOf(key(scope), eventId.value)).use { row ->
                 if (!row.moveToFirst()) null else {
                     require(archiveString(row, 6) == "UPDATE")
@@ -319,7 +331,7 @@ internal object ImportStoreLocalPreparations {
                     val local = decodeChange(localJson) as RemoteChange.Upsert
                     require(base.eventId == eventId && local.eventId == eventId && local.revision == base.revision)
                     LocalEditIntent(MutationId(archiveString(row, 0)), scope, AdapterFormat(archiveString(row, 1), preparationVersion(row, 2)),
-                        base, local.content, LocalEditState.valueOf(archiveString(row, 5)), readLocalEditProfile(row, 7, base, local))
+                        base, local.content, LocalEditState.valueOf(archiveString(row, 5)), readLocalEditProfile(row, 7, base, local), readDetachedFamily(row, 8))
                 }
             }
         } catch (failure: CancellationException) { throw failure }
@@ -332,7 +344,7 @@ internal object ImportStoreLocalPreparations {
     }
     fun readPreparationOwner(db: SQLiteDatabase, scope: CalendarScope, eventId: EventId): LocalEditIntent? =
         try {
-            stagedQuery(db, "SELECT mutation,adapter,version,base,local,state,kind,edit_profile FROM local_edits WHERE scope=? AND event=?",
+            stagedQuery(db, "SELECT mutation,adapter,version,base,local,state,kind,edit_profile,$detachedFamilyColumn FROM local_edits WHERE scope=? AND event=?",
                 arrayOf(key(scope), eventId.value)).use { row ->
                 if (!row.moveToFirst()) null else {
                     require(row.getString(6) == "UPDATE")
@@ -342,7 +354,7 @@ internal object ImportStoreLocalPreparations {
                     val local = decodeChange(localJson) as RemoteChange.Upsert
                     require(base.eventId == eventId && local.eventId == eventId && local.revision == base.revision)
                     LocalEditIntent(MutationId(row.getString(0)), scope, AdapterFormat(row.getString(1), preparationVersion(row, 2)),
-                        base, local.content, LocalEditState.valueOf(row.getString(5)), readLocalEditProfile(row, 7, base, local))
+                        base, local.content, LocalEditState.valueOf(row.getString(5)), readLocalEditProfile(row, 7, base, local), readDetachedFamily(row, 8))
                 }
             }
         } catch (failure: CancellationException) { throw failure }
