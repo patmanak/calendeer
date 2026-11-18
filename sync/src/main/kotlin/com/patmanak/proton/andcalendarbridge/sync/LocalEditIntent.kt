@@ -15,10 +15,14 @@ data class LocalEditIntent(
     val content: EventContent,
     val state: LocalEditState = LocalEditState.PAUSED,
     val seriesProfile: SeriesEditProfile? = null,
+    val detachedProfile: DetachedEditProfile? = null,
 ) {
     init {
         require(base.content.details == null || (base.content.details.organizer == null && base.content.details.attendees.isEmpty()))
-        if (seriesProfile == null) require(base.content.recurrence == null && content.recurrence == null)
+        if (detachedProfile != null) {
+            require(seriesProfile == null)
+            detachedProfile.requireCompatible(base, content)
+        } else if (seriesProfile == null) require(base.content.recurrence == null && content.recurrence == null)
         else {
             require(base.content.details != null)
             seriesProfile.requireCompatible(base.content, content)

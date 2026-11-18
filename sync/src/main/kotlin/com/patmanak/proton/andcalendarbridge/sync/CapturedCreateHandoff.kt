@@ -152,7 +152,7 @@ fun supportsCapturedHandoffContent(origin: CapturedCreateBaseline, change: Remot
     val occurrence = origin.occurrenceIntent?.occurrence
     if (occurrence != null) return try {
         value.recurrence == occurrence.content.recurrence && ProjectionReceipt.supports(change) &&
-            OccurrenceEditCandidate(occurrence.master, occurrence.original, value.copy(recurrence = null)).content == value
+            OccurrenceEditCandidate.observeExisting(occurrence.master, occurrence.original, value.copy(recurrence = null)).content == value
     } catch (_: IllegalArgumentException) { false }
     return try {
         capturedCreateSeries(value)

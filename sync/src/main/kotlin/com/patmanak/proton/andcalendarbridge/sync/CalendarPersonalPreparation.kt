@@ -11,6 +11,9 @@ import java.time.Instant
 fun interface CalendarPersonalPreparationPort {
     val personalFormat: AdapterFormat? get() = null
     val seriesFormat: AdapterFormat? get() = null
+    val detachedFormat: AdapterFormat? get() = null
+    suspend fun prepareDetached(intent: LocalEditIntent, timestamp: Instant,
+        admit: (CalendarScope) -> Boolean): PersonalEditPreparation? = null
     suspend fun preparePersonal(intent: LocalEditIntent, timestamp: Instant): PersonalEditPreparation
 
     /** The original caller lease must stay open around every suspension and crypto stage.

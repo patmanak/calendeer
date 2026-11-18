@@ -7,13 +7,14 @@ import java.time.Instant
 
 /** Frozen personal preparation; the historical constructor admits only simple v2 edits. */
 class PersonalEditPreparation private constructor(intent: LocalEditIntent, val timestamp: Instant,
-    val format: AdapterFormat, val protectedPayload: String, val isSeries: Boolean) {
+    val format: AdapterFormat, val protectedPayload: String, val isSeries: Boolean, val isDetached: Boolean = false) {
     constructor(intent: LocalEditIntent, timestamp: Instant, format: AdapterFormat, protectedPayload: String) :
         this(intent, timestamp, format, protectedPayload, false)
-    val intent: LocalEditIntent = if (isSeries) SeriesEditCandidate(intent).intent else PersonalEditCandidate(intent).intent
+    val intent: LocalEditIntent = if (isDetached) DetachedEditCandidate(intent).intent
+        else if (isSeries) SeriesEditCandidate(intent).intent else PersonalEditCandidate(intent).intent
     val changedFields: Set<PersonalEditField> get() = if (isSeries) java.util.Collections.unmodifiableSet(
         SeriesEditCandidate(intent).changedFields.mapTo(linkedSetOf()) { PersonalEditField.valueOf(it.name) })
-        else PersonalEditCandidate(intent).changedFields
+        else if (isDetached) DetachedEditCandidate(intent).changedFields else PersonalEditCandidate(intent).changedFields
     val requiredConsent get() = changedFields
     init {
         require(timestamp.nano == 0 && timestamp >= Instant.EPOCH && timestamp <= LAST_TIMESTAMP)
@@ -22,9 +23,11 @@ class PersonalEditPreparation private constructor(intent: LocalEditIntent, val t
         bounded(protectedPayload, MAX_PAYLOAD_BYTES)
     }
     override fun toString() = "PersonalEditPreparation(REDACTED)"
-    fun frozen() = PersonalEditPreparation(intent, timestamp, format, protectedPayload, isSeries)
+    fun frozen() = PersonalEditPreparation(intent, timestamp, format, protectedPayload, isSeries, isDetached)
 
     companion object {
+        fun detached(intent: LocalEditIntent, timestamp: Instant, format: AdapterFormat, protectedPayload: String) =
+            PersonalEditPreparation(intent, timestamp, format, protectedPayload, false, true)
         fun forSeries(intent: LocalEditIntent, timestamp: Instant, format: AdapterFormat,
             protectedPayload: String) = PersonalEditPreparation(intent, timestamp, format, protectedPayload, true)
         const val MAX_CONTEXT_BYTES = 4_096

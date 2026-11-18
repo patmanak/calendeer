@@ -15,6 +15,11 @@ object PersonalUpdateContentPolicy {
 
     internal fun freezeObservation(preparation: PersonalEditPreparation, actual: EventContent): EventContent {
         val expected = preparation.intent.content
+        if (preparation.isDetached) {
+            require(actual.recurrence == expected.recurrence)
+            return freezeObservation(expected.copy(recurrence = null), actual.copy(recurrence = null))
+                .copy(recurrence = expected.recurrence)
+        }
         if (!preparation.isSeries) return freezeObservation(expected, actual)
         val frozen = SeriesEditProfile.freezeMaster(actual)
         require(frozen.recurrence == expected.recurrence)
@@ -74,7 +79,8 @@ data class PersonalUpdateAttemptIdentity(val scope: CalendarScope, val id: Mutat
         fun requestId(preparation: PersonalEditPreparation, requestFormat: AdapterFormat): MutationId {
             val frozen = freeze(preparation)
             boundedIdentity(requestFormat.id)
-            return MutationId((if (frozen.isSeries) "personal-series-v3-" else "personal-edit-v2-") + fingerprint(tag(frozen, "request-id")) {
+            val prefix = when { frozen.isDetached -> "personal-detached-v4-"; frozen.isSeries -> "personal-series-v3-"; else -> "personal-edit-v2-" }
+            return MutationId(prefix + fingerprint(tag(frozen, "request-id")) {
                 this.preparation(frozen); field(requestFormat.id); field(requestFormat.version.toString())
             })
         }
@@ -88,8 +94,11 @@ data class PersonalUpdateAttemptIdentity(val scope: CalendarScope, val id: Mutat
         private fun preparationFingerprint(value: PersonalEditPreparation) =
             fingerprint(tag(value, "preparation")) { preparation(freeze(value)) }
 
-        private fun tag(value: PersonalEditPreparation, purpose: String): String = if (value.isSeries)
-            "calendeer-personal-series-v3-$purpose-v1" else "calendeer-personal-edit-v2-$purpose-v2"
+        private fun tag(value: PersonalEditPreparation, purpose: String): String = when {
+            value.isDetached -> "calendeer-personal-detached-v4-$purpose-v1"
+            value.isSeries -> "calendeer-personal-series-v3-$purpose-v1"
+            else -> "calendeer-personal-edit-v2-$purpose-v2"
+        }
 
         private fun boundedIdentity(value: String) {
             require(value.isNotBlank() && value.length <= PersonalEditPreparation.MAX_CONTEXT_BYTES)
@@ -115,6 +124,13 @@ data class PersonalUpdateAttemptIdentity(val scope: CalendarScope, val id: Mutat
                     intent.format.id, intent.format.version.toString(), "PAUSED", intent.base.eventId.value, intent.base.revision.value,
                     value.timestamp.toString(), value.format.id, value.format.version.toString(), value.protectedPayload).forEach(::field)
                 content(intent.base.content); content(intent.content)
+                intent.detachedProfile?.let { family ->
+                    field(family.siblings.size.toString())
+                    for (event in listOf(family.master) + family.siblings) {
+                        field(event.eventId.value); field(event.revision.value); content(event.content)
+                        field(event.personalSeriesEditorEligible.toString())
+                    }
+                }
             }
             private fun content(value: EventContent) {
                 listOf(value.title, value.description, value.location).forEach(::field)
@@ -122,12 +138,21 @@ data class PersonalUpdateAttemptIdentity(val scope: CalendarScope, val id: Mutat
                     is EventTime.Timed -> listOf("TIMED", time.start.toString(), time.end.toString(), time.zone.id).forEach(::field)
                     is EventTime.AllDay -> listOf("ALL_DAY", time.start.toString(), time.endExclusive.toString()).forEach(::field)
                 }
-                field(if (value.recurrence == null) "PERSONAL_EDIT_COMPLETE_CONTENT_V2" else "PERSONAL_SERIES_COMPLETE_CONTENT_V3")
+                field(when { value.recurrence == null -> "PERSONAL_EDIT_COMPLETE_CONTENT_V2"
+                    value.recurrence.original != null -> "PERSONAL_DETACHED_COMPLETE_CONTENT_V4"
+                    else -> "PERSONAL_SERIES_COMPLETE_CONTENT_V3" })
                 field(value.colorRgb?.toString() ?: "NULL")
                 val details = checkNotNull(value.details)
                 field(details.reminders.size.toString())
                 details.reminders.forEach { field(it.minutesBefore.toString()) }
-                if (value.recurrence == null) field("NO_ORGANIZER_NO_ATTENDEES_NO_RECURRENCE") else {
+                if (value.recurrence == null) field("NO_ORGANIZER_NO_ATTENDEES_NO_RECURRENCE")
+                else if (value.recurrence.original != null) {
+                    field(value.recurrence.uid)
+                    when (val slot = value.recurrence.original) {
+                        is RecurrencePoint.AllDay -> { field("DATE"); field(slot.date.toString()) }
+                        is RecurrencePoint.Timed -> { field("TIMED"); field(slot.instant.toString()) }
+                    }
+                } else {
                     field("NO_ORGANIZER_NO_ATTENDEES_FINITE_DAILY")
                     field(value.recurrence.uid); field(requireNotNull(value.recurrence.rule))
                     field("NO_RDATES_NO_EXDATES")
@@ -159,6 +184,7 @@ sealed interface PersonalUpdateSubmissionObservation {
 interface CalendarPersonalUpdatePort {
     val personalUpdateFormat: AdapterFormat?
     val seriesUpdateFormat: AdapterFormat? get() = null
+    val detachedUpdateFormat: AdapterFormat? get() = null
     suspend fun prepareSubmission(id: MutationId, preparation: PersonalEditPreparation,
         admit: (CalendarScope) -> Boolean): PersonalUpdateAttemptRecord?
     suspend fun submit(record: PersonalUpdateAttemptRecord, journal: PersonalUpdateAttemptJournal,

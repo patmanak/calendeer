@@ -3,17 +3,21 @@ package com.patmanak.proton.andcalendarbridge.sync
 
 /** Raw native intention and actual remote result; only CRLF equivalence relates their text fields. */
 class PersonalUpdateAcknowledgementReceipt private constructor(val attempt: PersonalUpdateAttemptIdentity, intent: LocalEditIntent,
-    projection: ProjectionReceipt, handoff: CapturedCreateHandoffFrame?, val isSeries: Boolean) {
+    projection: ProjectionReceipt, handoff: CapturedCreateHandoffFrame?, val isSeries: Boolean, val isDetached: Boolean = false) {
     constructor(attempt: PersonalUpdateAttemptIdentity, intent: LocalEditIntent,
         projection: ProjectionReceipt, handoff: CapturedCreateHandoffFrame? = null) : this(attempt, intent, projection, handoff, false)
-    val intent = if (isSeries) SeriesEditCandidate(intent).intent else PersonalEditCandidate(intent).intent
+    val intent = if (isDetached) DetachedEditCandidate(intent).intent
+        else if (isSeries) SeriesEditCandidate(intent).intent else PersonalEditCandidate(intent).intent
     val projection = projection.snapshot()
-    val handoff = handoff?.let { freezeHandoff(it, isSeries) }
+    val handoff = handoff?.let { freezeHandoff(it, isSeries, this.intent.detachedProfile) }
     init {
         val original = this.intent
         val projected = this.projection
         require(projected.change.content.details == original.content.details && projected.change.content.colorRgb == original.content.colorRgb)
-        if (isSeries) {
+        if (isDetached) {
+            require(projected.change.content.recurrence == original.content.recurrence)
+            PersonalUpdateContentPolicy.freezeObservation(original.content.copy(recurrence = null), projected.change.content.copy(recurrence = null))
+        } else if (isSeries) {
             val observed = SeriesEditProfile.freezeMaster(projected.change.content)
             require(observed.recurrence == original.content.recurrence)
             PersonalUpdateContentPolicy.freezeObservation(original.content.copy(recurrence = null), observed.copy(recurrence = null))
@@ -33,7 +37,7 @@ class PersonalUpdateAcknowledgementReceipt private constructor(val attempt: Pers
     }
     fun copy(attempt: PersonalUpdateAttemptIdentity = this.attempt, intent: LocalEditIntent = this.intent,
         projection: ProjectionReceipt = this.projection, handoff: CapturedCreateHandoffFrame? = this.handoff) =
-        PersonalUpdateAcknowledgementReceipt(attempt, intent, projection, handoff, isSeries)
+        PersonalUpdateAcknowledgementReceipt(attempt, intent, projection, handoff, isSeries, isDetached)
     fun snapshot() = copy()
     fun matches(result: PersonalUpdateVerifiedResult) = snapshot() == of(result, projection.nonce, handoff)
     override fun equals(other: Any?) = other is PersonalUpdateAcknowledgementReceipt &&
@@ -41,6 +45,9 @@ class PersonalUpdateAcknowledgementReceipt private constructor(val attempt: Pers
     override fun hashCode() = 31 * (31 * (31 * attempt.hashCode() + intent.hashCode()) + projection.hashCode()) + (handoff?.hashCode() ?: 0)
     override fun toString() = "PersonalUpdateAcknowledgementReceipt(redacted)"
     companion object {
+        fun forDetached(attempt: PersonalUpdateAttemptIdentity, intent: LocalEditIntent,
+            projection: ProjectionReceipt, handoff: CapturedCreateHandoffFrame? = null) =
+            PersonalUpdateAcknowledgementReceipt(attempt, intent, projection, handoff, false, true)
         fun forSeries(attempt: PersonalUpdateAttemptIdentity, intent: LocalEditIntent,
             projection: ProjectionReceipt, handoff: CapturedCreateHandoffFrame? = null) =
             PersonalUpdateAcknowledgementReceipt(attempt, intent, projection, handoff, true)
@@ -48,10 +55,16 @@ class PersonalUpdateAcknowledgementReceipt private constructor(val attempt: Pers
             val frozen = result.snapshot()
             val intent = frozen.record.preparation.intent
             return PersonalUpdateAcknowledgementReceipt(frozen.attempt, intent,
-                ProjectionReceipt(intent.scope, intent.format, frozen.event, nonce, intent.base), handoff, frozen.record.preparation.isSeries)
+                ProjectionReceipt(intent.scope, intent.format, frozen.event, nonce, intent.base), handoff,
+                frozen.record.preparation.isSeries, frozen.record.preparation.isDetached)
         }
-        private fun freezeHandoff(frame: CapturedCreateHandoffFrame, series: Boolean): CapturedCreateHandoffFrame {
+        private fun freezeHandoff(frame: CapturedCreateHandoffFrame, series: Boolean, detached: DetachedEditProfile?): CapturedCreateHandoffFrame {
             val origin = frame.receipt.acknowledgement.baseline
+            if (detached != null) {
+                require(frame.occurrenceMaster == detached.master && origin.occurrenceIntent != null &&
+                    supportsCapturedHandoffContent(origin, frame.base))
+                return frame.copy()
+            }
             if (series) require(origin.receipt.binding.identity.fingerprintVersion == 2 &&
                 supportsCapturedHandoffOrigin(origin) && supportsCapturedHandoffContent(origin, frame.base))
             else require(supportsPersonalHandoff(frame.base) && supportsPersonalCapturedOrigin(origin))

@@ -4,7 +4,10 @@ package com.patmanak.proton.andcalendarbridge.sync
 import java.time.Duration
 
 /** Inactive native-observation profile. It is neither a durable request nor remote family proof. */
-class OccurrenceEditCandidate(master: RemoteChange.Upsert, val original: RecurrencePoint, replacement: EventContent) {
+class OccurrenceEditCandidate private constructor(master: RemoteChange.Upsert, val original: RecurrencePoint,
+    replacement: EventContent, existing: Boolean) {
+    constructor(master: RemoteChange.Upsert, original: RecurrencePoint, replacement: EventContent) :
+        this(master, original, replacement, false)
     val profile = AdapterFormat("calendeer-native-occurrence", 1)
     val master = freezeMaster(master)
     private val personal = freezePersonalEditContent(replacement)
@@ -32,7 +35,7 @@ class OccurrenceEditCandidate(master: RemoteChange.Upsert, val original: Recurre
             }
         }
         originalContent = this.master.content.copy(time = generatedTime, recurrence = null)
-        require(personal != originalContent)
+        require(existing || personal != originalContent)
         content = personal.copy(recurrence = EventRecurrence(recurrence.uid, original = original))
     }
     override fun toString() = "OccurrenceEditCandidate(REDACTED)"
@@ -40,6 +43,9 @@ class OccurrenceEditCandidate(master: RemoteChange.Upsert, val original: Recurre
         original == other.original && content == other.content
     override fun hashCode() = 31 * (31 * master.hashCode() + original.hashCode()) + content.hashCode()
     companion object {
+        /** A proven detached event may return to its generated title or time. */
+        fun observeExisting(master: RemoteChange.Upsert, original: RecurrencePoint, replacement: EventContent) =
+            OccurrenceEditCandidate(master, original, replacement, true)
         /** Snapshot inputs before a native or adapter suspension; identifiers remain opaque. */
         fun freezeMaster(master: RemoteChange.Upsert): RemoteChange.Upsert {
             boundedPersonalEdit(master.eventId.value, 4_096)

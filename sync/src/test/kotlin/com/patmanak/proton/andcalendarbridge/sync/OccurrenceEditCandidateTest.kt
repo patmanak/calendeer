@@ -13,6 +13,26 @@ class OccurrenceEditCandidateTest {
     private val original = RecurrencePoint.Timed(start.plusSeconds(86400))
     private fun replacement() = base.content.copy(title = "Moved occurrence", recurrence = null)
 
+    @Test fun changingAnExistingChildAgainRetainsItsRemoteIdentityAndFrozenFamily() {
+        val child = base.copy(eventId = EventId("existing-child"), content = OccurrenceEditCandidate(base, original, replacement()).content)
+        val other = child.copy(eventId = EventId("different-child"), content = child.content.copy(
+            recurrence = EventRecurrence(base.content.recurrence!!.uid, original = RecurrencePoint.Timed(start))))
+        fun preparation(sibling: RemoteChange.Upsert): PersonalEditPreparation {
+            val intent = LocalEditIntent(MutationId("edit-again"), CalendarScope(AccountId("account"), CalendarId("cal"), 1),
+                AdapterFormat("mapper", 1), child, child.content.copy(title = "New title"),
+                detachedProfile = DetachedEditProfile(base, listOf(sibling)))
+            return PersonalEditPreparation.detached(intent, start, AdapterFormat("detached-prep", 4), "sealed")
+        }
+        val first = preparation(other)
+        assertEquals(child.eventId, first.intent.base.eventId)
+        assertEquals(original, first.intent.content.recurrence!!.original)
+        val request = AdapterFormat("update", 4)
+        assertNotEquals(PersonalUpdateAttemptIdentity.requestId(first, request),
+            PersonalUpdateAttemptIdentity.requestId(preparation(other.copy(revision = Revision("next"))), request))
+        assertThrows(IllegalArgumentException::class.java) { preparation(child) }
+        assertThrows(IllegalArgumentException::class.java) { preparation(other.copy(content = child.content)) }
+    }
+
     @Test fun exactOriginalIsIndependentOfMovedDatesAndChangedType() {
         val moved = EventTime.AllDay(LocalDate.of(2030, 5, 1), LocalDate.of(2030, 5, 2))
         val candidate = OccurrenceEditCandidate(base, original, replacement().copy(time = moved))
