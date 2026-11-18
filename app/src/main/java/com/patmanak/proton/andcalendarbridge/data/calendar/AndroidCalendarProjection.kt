@@ -636,36 +636,11 @@ class AndroidCalendarProjection(context: Context,
     override suspend fun projectOccurrenceMaster(frame: CapturedCreateHandoffFrame, receipt: ProjectionReceipt,
         inspect: Boolean) = projectTransferredMaster(frame, receipt, inspect)
 
-    override suspend fun inspectCapturedHandoffBase(frame: CapturedCreateHandoffFrame): CapturedHandoffCleanWitness? {
-        val ack = frame.receipt.acknowledgement
-        val intent = ack.baseline.occurrenceIntent
-        val clean = if (intent != null) applyOccurrenceReceipt(OccurrenceNativeReceipt(OccurrenceReceiptAction.INSPECT_CLEAN,
-            intent, ack.baseline.receipt, ack, frame)) else operation {
-            captureCapturedCurrent(ack.baseline, expectedAck = ack, clean = true, handoff = frame) is CapturedNativeObservation.Supported
-        }
-        return if (clean) CapturedHandoffCleanWitness(frame) else null
-    }
+    override suspend fun inspectCapturedHandoffBase(frame: CapturedCreateHandoffFrame) = inspectCapturedHandoffBaseInternal(frame)
 
-    override suspend fun captureCapturedHandoffCurrent(frame: CapturedCreateHandoffFrame): CapturedHandoffCurrentObservation = operation {
-        val ack = frame.receipt.acknowledgement
-        when (val observed = captureCapturedCurrent(ack.baseline, expectedAck = ack, handoff = frame)) {
-            is CapturedNativeObservation.Supported -> CapturedHandoffCurrentObservation.Supported(
-                CapturedHandoffCurrent(frame, observed.snapshot.content, observed.snapshot.deleted))
-            CapturedNativeObservation.Unsupported -> CapturedHandoffCurrentObservation.Unsupported
-            CapturedNativeObservation.Unresolved -> CapturedHandoffCurrentObservation.Unresolved
-        }
-    }
+    override suspend fun captureCapturedHandoffCurrent(frame: CapturedCreateHandoffFrame) = captureCapturedHandoffCurrentInternal(frame)
 
-    override suspend fun applyCapturedHandoffProjection(plan: CapturedHandoffProjection): AppliedCapturedHandoffProjection? {
-        val ack = plan.frame.receipt.acknowledgement
-        val intent = ack.baseline.occurrenceIntent
-        val applied = if (intent != null) applyOccurrenceReceipt(OccurrenceNativeReceipt(OccurrenceReceiptAction.PROJECT,
-            intent, ack.baseline.receipt, ack, plan.frame, plan)) else operation {
-            captureCapturedCurrent(ack.baseline, expectedAck = ack, clean = true, handoff = plan.frame,
-                handoffProjection = plan) is CapturedNativeObservation.Supported
-        }
-        return if (applied) AppliedCapturedHandoffProjection(plan) else null
-    }
+    override suspend fun applyCapturedHandoffProjection(plan: CapturedHandoffProjection) = applyCapturedHandoffProjectionInternal(plan)
 
     override suspend fun inspectCapturedHandoffProjection(plan: CapturedHandoffProjection): AppliedCapturedHandoffProjection? = operation {
         if (inspectCapturedHistory(plan.frame.receipt.acknowledgement, plan.receipt, master = plan.frame.occurrenceMaster))
