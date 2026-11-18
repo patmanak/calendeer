@@ -5,6 +5,9 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.patmanak.proton.andcalendarbridge.data.outgoing.*
+import com.patmanak.proton.andcalendarbridge.data.calendar.AndroidCalendarProjection
+import com.patmanak.proton.andcalendarbridge.data.calendar.CalendarProjection
+import com.patmanak.proton.andcalendarbridge.data.calendar.OwnedEventWitness
 import com.patmanak.proton.andcalendarbridge.sync.*
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -21,13 +24,17 @@ class GuestDeliveryJournalDeviceTest {
         try {
             TitleUpdateAttemptStore(context, name).use { store ->
                 val journal = store.guestJournal
-                for (case in listOf("lost-mail", "cancel-mail", "lost-calendar", "confirmed")) {
+                for (case in listOf("lost-mail", "cancel-mail", "lost-calendar", "confirmed", "refused")) {
                     val record = GuestJournalRecord.prepared(scope, MutationId(case), MutationId("local-" + case),
                         EventId("event-" + case), Revision("source"), "sealed-ctx", "sealed-mail", "sealed-cal")
                     assertTrue(journal.remember(record) { true })
                     var mail = 0
                     var calendar = 0
                     var inspections = 0
+                    var contender: Thread? = null
+                    val started = java.util.concurrent.CountDownLatch(1)
+                    val inspected = java.util.concurrent.CountDownLatch(1)
+                    var contenderFailure: Throwable? = null
                     val port = object : GuestDeliveryTransport {
                         override suspend fun prepareMail(row: GuestJournalRecord) = GuestMailTransmission { active ->
                             assertTrue(active()); mail++
@@ -39,10 +46,25 @@ class GuestDeliveryJournalDeviceTest {
                             assertTrue(active()); calendar++
                             assertEquals(GuestDeliveryPhase.CALENDAR_UNKNOWN, journal.read(scope, row.owner.id) { true }?.progress?.phase)
                             if (case == "lost-calendar") throw java.io.IOException("fixture")
+                            if (case == "refused") {
+                                val competingWorker = GuestDeliveryWorker(journal, this)
+                                contender = kotlin.concurrent.thread {
+                                    try {
+                                        runBlocking {
+                                            started.countDown()
+                                            competingWorker.step(scope, row.owner.id, { true }, { true })
+                                        }
+                                    } catch (failure: Throwable) { contenderFailure = failure }
+                                }
+                                assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                                assertFalse(inspected.await(200, java.util.concurrent.TimeUnit.MILLISECONDS))
+                                GuestCalendarSubmission.REJECTED
+                            } else GuestCalendarSubmission.INSPECT
                         }
                         override suspend fun inspectCalendar(row: GuestJournalRecord): String? {
                             inspections++
-                            return if (case == "confirmed") "sealed-readback" else null
+                            inspected.countDown()
+                            return if (case in setOf("confirmed", "refused")) "sealed-readback" else null
                         }
                     }
                     val worker = GuestDeliveryWorker(journal, port)
@@ -51,17 +73,65 @@ class GuestDeliveryJournalDeviceTest {
                         catch (_: kotlinx.coroutines.CancellationException) { assertEquals("cancel-mail", case) }
                     }
                     assertEquals(1, mail)
-                    if (case.endsWith("mail")) { assertEquals(0, calendar); assertEquals(0, inspections) }
+                    contender?.let { it.join(5_000); assertFalse(it.isAlive); assertNull(contenderFailure) }
+                    if (case == "refused") {
+                        assertEquals(1, calendar); assertEquals(0, inspections)
+                        val retained = journal.read(scope, record.owner.id) { true }!!
+                        assertEquals(4321L, retained.progress.deliveryTime)
+                        assertFalse(journal.calendarVerified(retained, "sealed-readback") { true })
+                    } else if (case.endsWith("mail")) { assertEquals(0, calendar); assertEquals(0, inspections) }
                     else { assertEquals(1, calendar); assertTrue(inspections > 0) }
                     val final = journal.read(scope, record.owner.id) { true }!!.progress.phase
                     assertEquals(when (case) {
                         "confirmed" -> GuestDeliveryPhase.BOTH_PROVEN
+                        "refused" -> GuestDeliveryPhase.CALENDAR_REJECTED
                         "lost-calendar" -> GuestDeliveryPhase.CALENDAR_UNKNOWN
                         else -> GuestDeliveryPhase.MAIL_UNKNOWN
                     }, final)
                 }
             }
         } finally { context.deleteDatabase(name) }
+    }
+
+    @Test fun cancellationCanFollowOnlyTheProvenProjectedInvitation() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = "test-guest-completion-" + UUID.randomUUID() + ".db"
+        val scope = CalendarScope(AccountId("fixture"), CalendarId("guest"), 3)
+        val event = EventId("synthetic")
+        val invitation = GuestJournalRecord.prepared(scope, MutationId("add"), MutationId("local-add"),
+            event, Revision("old"), "context", "mail", "calendar")
+        val cancel = GuestJournalRecord.prepared(scope, MutationId("remove"), MutationId("local-remove"),
+            event, Revision("new"), "removed-context", "cancel-mail", "cancel-calendar")
+        var visible = false
+        val projection = object : CalendarProjection by AndroidCalendarProjection(context) {
+            override suspend fun inspectOwnedEvent(scope: CalendarScope, eventId: EventId, revision: Revision) =
+                if (visible && eventId == event && revision == Revision("new")) OwnedEventWitness(1, 2, revision) else null
+        }
+        try {
+            TitleUpdateAttemptStore(context, database).use { db ->
+                val journal = db.guestJournal
+                suspend fun row() = checkNotNull(journal.read(scope, invitation.owner.id) { true })
+                assertTrue(journal.remember(invitation) { true })
+                assertTrue(journal.claimMail(row()) { true })
+                assertTrue(journal.mailAccepted(row(), 1234) { true })
+                assertTrue(journal.claimCalendar(row()) { true })
+                val proof = GuestCalendarEvidence(scope, event, Revision("new"), "sealed-readback")
+                assertFalse(journal.completeProjected(row(), proof, projection) { true })
+                assertTrue(journal.calendarVerified(row(), proof.protectedProof) { true })
+                assertFalse(journal.remember(cancel) { true })
+                assertFalse(journal.completeProjected(row(), proof, projection) { true })
+                visible = true
+                assertFalse(journal.completeProjected(row(), proof.copy(event = EventId("other")), projection) { true })
+                assertFalse(journal.completeProjected(row(), proof.copy(protectedProof = "other-proof"), projection) { true })
+                assertFalse(journal.completeProjected(row(), proof, projection) { false })
+                assertTrue(journal.completeProjected(row(), proof, projection) { true })
+            }
+            TitleUpdateAttemptStore(context, database).use { db ->
+                val journal = db.guestJournal
+                assertTrue(journal.remember(cancel) { true })
+                assertFalse(journal.claimMail(invitation) { true })
+            }
+        } finally { context.deleteDatabase(database) }
     }
 
     @Test fun migratesVersionElevenWithoutRewritingOpaquePersonalHistory() = runBlocking {

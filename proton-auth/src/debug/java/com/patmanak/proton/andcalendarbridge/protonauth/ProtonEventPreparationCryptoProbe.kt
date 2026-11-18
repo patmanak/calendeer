@@ -41,7 +41,8 @@ object ProtonEventPreparationCryptoProbe {
 
     suspend fun run(): String = runProfile(false)
     suspend fun runSeries(): String = runProfile(true)
-    private suspend fun runProfile(seriesMode: Boolean): String = withContext(Dispatchers.IO) {
+    suspend fun runGuestChanges(): String = runProfile(false, guestChanges = true)
+    private suspend fun runProfile(seriesMode: Boolean, guestChanges: Boolean = false): String = withContext(Dispatchers.IO) {
         var stage = "GENERATE"
         try {
             val crypto = AndroidCryptoContext()
@@ -89,6 +90,10 @@ object ProtonEventPreparationCryptoProbe {
                 val resolver = ProtonCreateContextResolver(crypto)
                 val scope = CalendarScope(AccountId(user.id), CalendarId("synthetic-calendar"), 1)
                 val metadata = buildJsonObject { put("ID", scope.calendar.value); put("Type", 0) }
+                if (guestChanges) {
+                    stage = "GUEST_CALENDAR"
+                    return@withContext ProtonGuestCalendarCryptoProbe.verify(crypto, address, calendarKey.publicKey(crypto), scope, metadata, bootstrap)
+                }
                 val decoder = ProtonEventDecryptor(crypto) { listOf(address) }
                 val stamp = Instant.parse("2026-09-29T10:00:00Z")
                 val series = if (seriesMode) CreateSeriesRule(5) else null

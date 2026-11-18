@@ -2,6 +2,8 @@
 // Adapted from Contako; see proton-auth/PROVENANCE.md.
 package com.patmanak.proton.andcalendarbridge.protonauth
 
+import com.patmanak.proton.andcalendarbridge.sync.CalendarGuestDeliveryPort
+
 import com.patmanak.proton.andcalendarbridge.sync.CalendarDeleteSubmissionPort
 import com.patmanak.proton.andcalendarbridge.sync.CalendarTextUpdateSubmissionPort
 
@@ -100,6 +102,7 @@ internal data class ProtonAuthenticationGraph(
     val timeUpdates: CalendarTimeUpdateSubmissionPort? = null,
     val personals: CalendarPersonalPreparationPort = CalendarPersonalPreparationPort { _, _ -> localEditUnavailable(LocalEditPreparationFailure.UNSUPPORTED) },
     val personalUpdates: CalendarPersonalUpdatePort? = null,
+    val guestDelivery: CalendarGuestDeliveryPort? = null,
     val deletions: CalendarDeleteSubmissionPort? = null,
     val connectedAccountLabel: suspend () -> String? = { null },
     val catalog: CalendarCatalogPort,
@@ -303,6 +306,9 @@ internal object ProtonAuthenticationRuntime {
                 eventDecoder.prepareOccurrenceCreate(session, intent, id, meta, boot, source, eventProtector)
             }, seriesFamilyVerifier(eventDecoder), eventProtector, occurrenceChildVerifier(eventDecoder))
         return ProtonAuthenticationGraph(
+            guestDelivery = ProtonGuestDeliveryAdapter(readSession,
+                { session -> sessionCoordinator.getSession(session.sessionId)?.scopes?.contains("mail") == true },
+                network.apiProvider, cryptoContext, localAddresses, calendarMetadata, eventRemote, eventProtector),
             authentication = ProtonAuthenticationFlowAdapter(
                 accountScope,
                 ProtonCoreAuthenticationAdapter(accountScope, operations, sessionCoordinator),

@@ -33,7 +33,8 @@ class GuestDeliveryBinding private constructor(internal val hash: String) {
 }
 
 enum class GuestDeliveryPhase(internal val tag: String) {
-    MAIL_READY("1"), MAIL_UNKNOWN("2"), CALENDAR_READY("3"), CALENDAR_UNKNOWN("4"), BOTH_PROVEN("5")
+    MAIL_READY("1"), MAIL_UNKNOWN("2"), CALENDAR_READY("3"), CALENDAR_UNKNOWN("4"), BOTH_PROVEN("5"),
+    CALENDAR_REJECTED("6")
 }
 
 /**
@@ -60,6 +61,10 @@ class GuestDeliveryProgress private constructor(
         if (phase == GuestDeliveryPhase.CALENDAR_UNKNOWN && binding.hash == responseOwner.hash && guestDigest.matches(proofHash))
             GuestDeliveryProgress(binding, GuestDeliveryPhase.BOTH_PROVEN, deliveryTime, proofHash) else null
 
+    fun calendarRejected(responseOwner: GuestDeliveryBinding) =
+        if (phase == GuestDeliveryPhase.CALENDAR_UNKNOWN && binding.hash == responseOwner.hash)
+            GuestDeliveryProgress(binding, GuestDeliveryPhase.CALENDAR_REJECTED, deliveryTime) else null
+
     fun encode(): ByteArray {
         val core = listOf("1", binding.hash, phase.tag, deliveryTime?.toString() ?: "-", calendarProofHash ?: "-")
             .joinToString("|")
@@ -77,7 +82,7 @@ class GuestDeliveryProgress private constructor(
             val phase = GuestDeliveryPhase.entries.singleOrNull { it.tag == fields[2] } ?: return null
             val time = fields[3].toLongOrNull()
             val needsMailReceipt = phase in setOf(GuestDeliveryPhase.CALENDAR_READY,
-                GuestDeliveryPhase.CALENDAR_UNKNOWN, GuestDeliveryPhase.BOTH_PROVEN)
+                GuestDeliveryPhase.CALENDAR_UNKNOWN, GuestDeliveryPhase.BOTH_PROVEN, GuestDeliveryPhase.CALENDAR_REJECTED)
             if (needsMailReceipt && (time == null || time !in 1..Int.MAX_VALUE.toLong())) return null
             if (!needsMailReceipt && fields[3] != "-") return null
             val proof = fields[4].takeUnless { it == "-" }

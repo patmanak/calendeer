@@ -75,8 +75,7 @@ internal fun prepareGuestAttachment(
                 if (canonical.equals(organizer.email, ignoreCase = true) ||
                     base.attendees.any { it.person.email.equals(canonical, ignoreCase = true) }) return null
                 // Proton's participant identifier is SHA-1(UID + canonical email), unrelated to key security.
-                val token = MessageDigest.getInstance("SHA-1").digest((expectedUid + canonical).toByteArray(Charsets.UTF_8))
-                    .joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+                val token = guestAttendeeToken(expectedUid, canonical)
                 if (event.attendees.any { it.getParameter("X-PM-TOKEN").equals(token, ignoreCase = true) }) return null
                 event.addAttendee(Attendee(guest.person.email, guest.person.email).apply {
                     rsvp = true
@@ -105,3 +104,7 @@ internal fun prepareGuestAttachment(
         null
     }
 }
+
+internal fun guestAttendeeToken(uid: String, canonical: String): String =
+    MessageDigest.getInstance("SHA-1").digest((uid + canonical).toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }

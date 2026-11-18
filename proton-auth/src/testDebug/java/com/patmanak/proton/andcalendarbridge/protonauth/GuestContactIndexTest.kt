@@ -7,7 +7,7 @@ import org.junit.Test
 
 class GuestContactIndexTest {
     private val target = "canonical@example.test"
-    private val unavailable = ProtonGuestDirectoryProbe.Status.CONTACT_PREFERENCES_UNAVAILABLE
+    private val unavailable = GuestContactMatch.UNAVAILABLE
     private fun row(id: Int, canonical: String = "other@example.test", defaults: Int = 1) =
         """{"ID":"$id","Email":"an-alias@example.test","CanonicalEmail":"$canonical","Defaults":$defaults}"""
     private fun page(total: Int, rows: List<String>) =
@@ -17,11 +17,11 @@ class GuestContactIndexTest {
     }
 
     @Test fun authenticCanonicalSelectsAliasInCompleteIndex() {
-        assertEquals(ProtonGuestDirectoryProbe.Status.INTERNAL_DEFAULT_CONTACT, inspect(page(1, listOf(row(1, target)))))
-        assertEquals(ProtonGuestDirectoryProbe.Status.INTERNAL_CUSTOM_CONTACT, inspect(page(1, listOf(row(1, target, 0)))))
-        assertEquals(ProtonGuestDirectoryProbe.Status.INTERNAL_NO_MATCHING_CONTACT, inspect(page(0, emptyList())))
+        assertEquals(GuestContactMatch.DEFAULT, inspect(page(1, listOf(row(1, target)))))
+        assertEquals(GuestContactMatch.CUSTOM, inspect(page(1, listOf(row(1, target, 0)))))
+        assertEquals(GuestContactMatch.ABSENT, inspect(page(0, emptyList())))
         val others = (1..32).map { row(it) }
-        assertEquals(ProtonGuestDirectoryProbe.Status.INTERNAL_CUSTOM_CONTACT,
+        assertEquals(GuestContactMatch.CUSTOM,
             inspect(page(33, others), page(33, listOf(row(33, target, 0)))))
     }
 

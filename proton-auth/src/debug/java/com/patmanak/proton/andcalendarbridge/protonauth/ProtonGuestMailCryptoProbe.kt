@@ -67,6 +67,17 @@ object ProtonGuestMailCryptoProbe {
                         require(prepareGuestMailPackage(crypto, receiver, recipient, it, "Fixture", body) == null)
                         val encoded = requireNotNull(prepareGuestMailPackage(crypto, sender, recipient, it,
                             "Fixture", body)).encodedForSealing()
+                        stage = method + "_DISPATCH"
+                        ProtonGuestMailDispatchAttempt("fixture-session", sender.email, receiver.email, method, encoded) { true }.use { attempt ->
+                            val request = okhttp3.Request.Builder().url(directGuestMailUrl).post(attempt.requestBody)
+                                .tag(ProtonGuestMailDispatchAttempt::class.java, attempt)
+                                .header("x-pm-uid", "fixture-session").header("Authorization", "Bearer fixture").build()
+                            require(attempt.authorize(request, false) && attempt.authorize(request, true))
+                            val sink = okio.Buffer()
+                            attempt.requestBody.writeTo(sink)
+                            require(sink.readByteArray().contentEquals(encoded))
+                            require(!attempt.authorize(request, true))
+                        }
                         val wire = Json.parseToJsonElement(encoded.toString(Charsets.UTF_8)).jsonObject
                         stage = method + "_SHAPE"
                         require(wire.getValue("AutoSaveContacts").jsonPrimitive.int == 0)

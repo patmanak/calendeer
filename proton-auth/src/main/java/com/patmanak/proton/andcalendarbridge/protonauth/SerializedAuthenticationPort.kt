@@ -430,6 +430,11 @@ internal class SerializedAuthenticationPort(
           } finally { lease.close(); evidence.close() }
     }
 
+    internal suspend fun <T> guestOperation(scope: CalendarScope, active: () -> Boolean, denied: T,
+        action: suspend (CalendarGuestDeliveryPort, () -> Boolean) -> T): T =
+        updateOperation(scope, { it == scope && active() }, { it == scope && active() }, denied, false,
+            { it.guestDelivery }, { true }) { port, lease, _ -> action(port) { lease.allows(scope) } }
+
     private class UpdateLease(private val scope: CalendarScope, private val admit: (CalendarScope) -> Boolean,
         private val caller: kotlin.coroutines.CoroutineContext) {
         private val closed = java.util.concurrent.atomic.AtomicBoolean()

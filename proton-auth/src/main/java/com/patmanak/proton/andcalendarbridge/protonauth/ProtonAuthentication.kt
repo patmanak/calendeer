@@ -20,6 +20,7 @@ object ProtonAuthentication {
     fun localTextPreparations(context: Context): CalendarLocalTextPreparationPort = shared(context)
     fun personalPreparations(context: Context): CalendarPersonalPreparationPort = shared(context)
     fun personalUpdates(context: Context): CalendarPersonalUpdatePort = shared(context)
+    fun guestDelivery(context: Context): CalendarGuestDeliveryPort = SerializedGuestDelivery(shared(context))
     fun localTimePreparations(context: Context): CalendarLocalTimePreparationPort = shared(context)
     fun titleUpdates(context: Context): CalendarTitleUpdateSubmissionPort = shared(context)
     fun textUpdates(context: Context): CalendarTextUpdateSubmissionPort = shared(context)

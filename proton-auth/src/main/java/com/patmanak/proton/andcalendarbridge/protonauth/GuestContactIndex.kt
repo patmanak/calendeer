@@ -13,9 +13,11 @@ private const val PAGE_SIZE = 32
 private const val MAX_ROWS = 1024
 private const val MAX_PAGE_BYTES = 262144L
 
+internal enum class GuestContactMatch { UNAVAILABLE, DEFAULT, CUSTOM, ABSENT }
+
 /** Mirrors Calendar's canonical-email comparison over Core's paged contact-email metadata index. */
 internal suspend fun inspectGuestContactIndex(canonical: String, fetch: suspend (Int, Int) -> ResponseBody):
-    ProtonGuestDirectoryProbe.Status {
+    GuestContactMatch {
     val probe = GuestContactIndex(canonical)
     var expectedTotal: Int? = null
     var page = 0
@@ -30,7 +32,7 @@ internal suspend fun inspectGuestContactIndex(canonical: String, fetch: suspend 
         } while (probe.count < requireNotNull(expectedTotal))
         probe.status()
     } catch (cancelled: CancellationException) { throw cancelled }
-      catch (_: Exception) { ProtonGuestDirectoryProbe.Status.CONTACT_PREFERENCES_UNAVAILABLE }
+      catch (_: Exception) { GuestContactMatch.UNAVAILABLE }
 }
 
 private class GuestContactIndex(private val canonical: String) {
@@ -41,9 +43,9 @@ private class GuestContactIndex(private val canonical: String) {
     val count: Int get() = seen.size
 
     fun status() = when (match) {
-        0 -> ProtonGuestDirectoryProbe.Status.INTERNAL_CUSTOM_CONTACT
-        1 -> ProtonGuestDirectoryProbe.Status.INTERNAL_DEFAULT_CONTACT
-        else -> ProtonGuestDirectoryProbe.Status.INTERNAL_NO_MATCHING_CONTACT
+        0 -> GuestContactMatch.CUSTOM
+        1 -> GuestContactMatch.DEFAULT
+        else -> GuestContactMatch.ABSENT
     }
 
     fun readPage(body: ResponseBody): Int {

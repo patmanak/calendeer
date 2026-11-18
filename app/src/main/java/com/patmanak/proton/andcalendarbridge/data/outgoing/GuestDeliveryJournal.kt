@@ -3,6 +3,7 @@ package com.patmanak.proton.andcalendarbridge.data.outgoing
 import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import com.patmanak.proton.andcalendarbridge.data.calendar.CalendarProjection
 import com.patmanak.proton.andcalendarbridge.sync.*
 
 /** A second request inside the existing update owner, sharing its connection, transactions and uniqueness constraints. */
@@ -48,9 +49,32 @@ internal class GuestDeliveryJournal(
     suspend fun claimCalendar(expected: GuestJournalRecord, admit: (CalendarScope) -> Boolean) =
         advance(expected, expected.advance(expected.progress.claimCalendar()), true, admit)
 
+    suspend fun calendarRejected(expected: GuestJournalRecord, admit: (CalendarScope) -> Boolean) =
+        advance(expected, expected.advance(expected.progress.calendarRejected(expected.binding)), false, admit)
+
     suspend fun calendarVerified(expected: GuestJournalRecord, protectedProof: String, admit: (CalendarScope) -> Boolean) =
         advance(expected, expected.advance(expected.progress.calendarVerified(expected.binding,
             GuestJournalRecord.hash(protectedProof)), protectedProof), false, admit)
+
+    /** Release only this already verified owner after Android has projected the same signed revision cleanly. */
+    suspend fun completeProjected(expected: GuestJournalRecord, evidence: GuestCalendarEvidence,
+        projection: CalendarProjection, admit: (CalendarScope) -> Boolean): Boolean {
+        val owner = expected.owner
+        if (evidence.scope != owner.scope || evidence.event != owner.eventId || evidence.revision == owner.baseRevision ||
+            expected.progress.phase != GuestDeliveryPhase.BOTH_PROVEN || expected.protectedProof != evidence.protectedProof ||
+            !admit(owner.scope)) return false
+        val native = projection.inspectOwnedEvent(owner.scope, owner.eventId, evidence.revision) ?: return false
+        if (native.revision != evidence.revision) return false
+        return transaction(owner.scope, admit, false) { db, check ->
+            val sql = GuestAttemptSql(db, check)
+            val (id, current) = sql.read(owner.scope, owner.id) ?: return@transaction false
+            if (!current.same(expected)) return@transaction false
+            if (sql.completed(id, current)) return@transaction true
+            if (!PersonalUpdateAttemptSql(db, check).hasExclusiveOwner(owner.scope, owner.eventId, owner.id, id)) return@transaction false
+            db.update("personal_update_attempts", ContentValues().apply { put("completion", sql.marker(current)) },
+                "rowid=? AND guest=1 AND completion IS NULL", arrayOf(id.toString())) == 1
+        }
+    }
 
     private suspend fun advance(expected: GuestJournalRecord, next: GuestJournalRecord?, claim: Boolean,
         admit: (CalendarScope) -> Boolean): Boolean {
@@ -84,6 +108,15 @@ internal class GuestAttemptSql(private val db: SQLiteDatabase, private val check
 
     fun readRow(row: Long) = requireNotNull(read("rowid=? AND guest=1", arrayOf(row.toString()))).second
 
+    fun marker(row: GuestJournalRecord) = ("guest-projection-v1/" +
+        GuestJournalRecord.hash(requireNotNull(row.protectedProof))).encodeToByteArray()
+
+    fun completed(id: Long, row: GuestJournalRecord): Boolean {
+        val completion = blobs.proof(id, "completion") ?: return false
+        require(row.progress.phase == GuestDeliveryPhase.BOTH_PROVEN && completion.contentEquals(marker(row)))
+        return true
+    }
+
     fun read(scope: CalendarScope, id: MutationId) = read(
         "account=? AND calendar=? AND generation=? AND mutation=? AND guest=1",
         arrayOf(scope.account.value, scope.calendar.value, scope.generation.toString(), id.value))
@@ -93,7 +126,8 @@ internal class GuestAttemptSql(private val db: SQLiteDatabase, private val check
         val record = GuestJournalRecord.decode(blobs.capsule(meta.rowId, meta.length))
         require(record.owner.scope == meta.scope && record.owner.id == meta.id && record.owner.eventId == meta.event)
         val expectedState = if (record.progress.phase == GuestDeliveryPhase.MAIL_READY) "PREPARED" else "OUTCOME_UNKNOWN"
-        require(meta.state == expectedState && blobs.proof(meta.rowId, "completion") == null && blobs.proof(meta.rowId, "result") == null)
+        require(meta.state == expectedState && blobs.proof(meta.rowId, "result") == null)
+        completed(meta.rowId, record)
         return meta.rowId to record
     }
 }

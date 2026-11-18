@@ -74,8 +74,9 @@ internal class PersonalUpdateAttemptSql(private val db: SQLiteDatabase, private 
     private fun readOwner(rowId: Long): Owner {
         val guest = GuestAttemptSql(db, checkCancelled)
         if (guest.isGuest(rowId)) {
-            val owner = guest.readRow(rowId).owner
-            return Owner(rowId, owner.id, owner.localIntentId, owner.eventId, false)
+            val record = guest.readRow(rowId)
+            val owner = record.owner
+            return Owner(rowId, owner.id, owner.localIntentId, owner.eventId, guest.completed(rowId, record))
         }
         val stored = requireNotNull(readStored("rowid=?", arrayOf(rowId.toString())))
         return Owner(rowId, stored.record.id, stored.record.preparation.intent.id, stored.record.eventId,

@@ -517,7 +517,7 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
         return Json.parseToJsonElement(text) as? JsonObject ?: unsupportedEvents()
     }
 
-    private suspend fun <T> withCalendarKeys(user: UserId, calendar: String, bootstrap: JsonObject,
+    internal suspend fun <T> withCalendarKeys(user: UserId, calendar: String, bootstrap: JsonObject,
         action: (KeyHolderContext, List<UserAddress>) -> T): T {
         val addresses = localAddresses.get(user)
         currentCoroutineContext().ensureActive()
@@ -619,7 +619,7 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
         } catch (cancelled: CancellationException) { throw cancelled }
           catch (_: Exception) { unsupportedEvents() }
     }
-    private fun verify(part: JsonObject, plain: String, addresses: List<UserAddress>): Boolean {
+    internal fun verify(part: JsonObject, plain: String, addresses: List<UserAddress>): Boolean {
         // External author pinning is intentionally unsupported until its contact/key trust path is qualified.
         val address = addresses.firstOrNull { it.email.equals(part.string("Author"), ignoreCase = true) } ?: return false
         val signature = part.optionalString("Signature") ?: return false

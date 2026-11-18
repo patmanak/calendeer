@@ -18,6 +18,13 @@ fields match the published Core 36.8.0 `mail-message-data` DTOs. The published
 Mail domain and data modules were inspected as references. No Mail dependency
 was added.
 
+The organizer Calendar write adapts `EditCreateEventUseCase` from the same
+release: it signs the attendee fragment, wraps the shared key to the added
+recipient, and removes the original address on cancellation. The guest Mail
+adapter uses the Core address-key directory and the authenticated direct-send
+route. Calendeer binds the encrypted Mail and Calendar requests to one local
+operation, with separate claims, service receipts and signed Calendar readback.
+
 ## Offline temporal patch
 
 `ProtonSharedTextPatcher.patchTimeAt` is original project integration reusing its

@@ -153,14 +153,18 @@ private fun occurrenceCreateOnlyBytes(payload: String): ByteArray = try {
     ByteArray(encoded.remaining()).also { encoded.get(it) }
 } catch (_: Exception) { throw ProtonSingleDispatchDenied() }
 
-private class SingleDispatchBody(private val bytes: ByteArray) : RequestBody() {
+internal class SingleDispatchBody(private val bytes: ByteArray, private val allowsWrite: () -> Boolean = { true }) : RequestBody(), AutoCloseable {
     private val written = AtomicBoolean()
     override fun contentType() = "application/json; charset=utf-8".toMediaType()
     override fun contentLength() = bytes.size.toLong()
     override fun isOneShot() = true
+    override fun close() { if (!written.getAndSet(true)) bytes.fill(0) }
     override fun writeTo(sink: BufferedSink) {
         if (!written.compareAndSet(false, true)) throw ProtonSingleDispatchDenied()
-        try { sink.write(bytes) } finally { bytes.fill(0) }
+        try {
+            if (!transportAllowed(allowsWrite)) throw ProtonSingleDispatchDenied()
+            sink.write(bytes)
+        } finally { bytes.fill(0) }
     }
     override fun toString() = "SingleDispatchBody(redacted)"
 }
@@ -174,7 +178,8 @@ internal class ProtonSingleDispatchApplicationGuard : Interceptor {
         val personal = request.tag(ProtonPersonalEditV2DispatchAttempt::class.java)
         val series = request.tag(ProtonSeriesEditV3DispatchAttempt::class.java)
         val deletion = request.tag(ProtonDeleteDispatchAttempt::class.java)
-        if (listOf(attempt, update, personal, series, deletion).count { it != null } > 1) throw ProtonSingleDispatchDenied()
+        val guest = request.tag(ProtonGuestCalendarDispatchAttempt::class.java)
+        if (listOf(attempt, update, personal, series, deletion, guest).count { it != null } > 1) throw ProtonSingleDispatchDenied()
         if (attempt != null) {
             if (!attempt.enter(request)) throw ProtonSingleDispatchDenied()
         } else if (update != null) {
@@ -185,6 +190,8 @@ internal class ProtonSingleDispatchApplicationGuard : Interceptor {
             if (!series.enter(request)) throw ProtonSingleDispatchDenied()
         } else if (deletion != null) {
             if (!deletion.enter(request)) throw ProtonSingleDispatchDenied()
+        } else if (guest != null) {
+            if (!guest.enter(request)) throw ProtonSingleDispatchDenied()
         } else if (request.method == "PUT" && request.url.isCreateEndpoint()) throw ProtonSingleDispatchDenied()
         return chain.proceed(request)
     }
@@ -199,7 +206,8 @@ internal class ProtonSingleDispatchNetworkGuard : Interceptor {
         val personal = request.tag(ProtonPersonalEditV2DispatchAttempt::class.java)
         val series = request.tag(ProtonSeriesEditV3DispatchAttempt::class.java)
         val deletion = request.tag(ProtonDeleteDispatchAttempt::class.java)
-        if (listOf(attempt, update, personal, series, deletion).count { it != null } > 1) throw ProtonSingleDispatchDenied()
+        val guest = request.tag(ProtonGuestCalendarDispatchAttempt::class.java)
+        if (listOf(attempt, update, personal, series, deletion, guest).count { it != null } > 1) throw ProtonSingleDispatchDenied()
         if (attempt != null) {
             if (!attempt.exchange(request)) throw ProtonSingleDispatchDenied()
         } else if (update != null) {
@@ -210,6 +218,8 @@ internal class ProtonSingleDispatchNetworkGuard : Interceptor {
             if (!series.exchange(request)) throw ProtonSingleDispatchDenied()
         } else if (deletion != null) {
             if (!deletion.exchange(request)) throw ProtonSingleDispatchDenied()
+        } else if (guest != null) {
+            if (!guest.exchange(request)) throw ProtonSingleDispatchDenied()
         } else if (request.method == "PUT" && request.url.isCreateEndpoint()) throw ProtonSingleDispatchDenied()
         return chain.proceed(request)
     }
@@ -218,8 +228,11 @@ internal class ProtonSingleDispatchNetworkGuard : Interceptor {
 internal fun OkHttpClient.Builder.withSingleDispatchGuards(): OkHttpClient.Builder =
     followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .addInterceptor(ProtonSingleDispatchApplicationGuard())
+        .addInterceptor(ProtonGuestMailGuard(network = false))
         .addNetworkInterceptor(ProtonSingleDispatchNetworkGuard())
+        .addNetworkInterceptor(ProtonGuestMailGuard(network = true))
         .addNetworkInterceptor(ProtonDeleteReadInterceptor())
+        .addNetworkInterceptor(ProtonGuestCalendarResponseInterceptor())
 
 private fun HttpUrl.isCreateEndpoint(): Boolean = pathSegments.let {
     it.size == 5 && it[0] == "calendar" && it[1] == "v1" && it[2].isNotEmpty() && it[3] == "events" && it[4] == "sync"

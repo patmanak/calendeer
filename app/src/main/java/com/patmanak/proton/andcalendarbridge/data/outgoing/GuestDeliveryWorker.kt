@@ -6,6 +6,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Preparation must recheck the live source, account and destination and open the frozen request, without submission. */
 internal interface GuestDeliveryTransport {
@@ -20,16 +24,32 @@ internal fun interface GuestMailTransmission {
 }
 
 internal fun interface GuestCalendarTransmission {
-    suspend fun send(active: () -> Boolean)
+    suspend fun send(active: () -> Boolean): GuestCalendarSubmission
 }
 
 /** Executes at most one leg. A lost Mail response blocks Calendar, a lost Calendar response permits only inspection. */
 internal class GuestDeliveryWorker(private val journal: GuestDeliveryJournal, private val transport: GuestDeliveryTransport) {
+    private companion object {
+        // Shared by workers after database reopen. Fixed size bounds memory across account generations.
+        val scopeLocks = Array(32) { Mutex() }
+        val pendingRefusals = java.util.concurrent.ConcurrentHashMap.newKeySet<PersonalUpdateAttemptIdentity>()
+    }
     suspend fun step(scope: CalendarScope, id: MutationId, admitWrite: (CalendarScope) -> Boolean,
+        admitEvidence: (CalendarScope) -> Boolean) {
+        val lock = scopeLocks[Math.floorMod(scope.hashCode(), scopeLocks.size)]
+        lock.withLock { stepLocked(scope, id, admitWrite, admitEvidence) }
+    }
+
+    private suspend fun stepLocked(scope: CalendarScope, id: MutationId, admitWrite: (CalendarScope) -> Boolean,
         admitEvidence: (CalendarScope) -> Boolean) {
         val operation = currentCoroutineContext()
         operation.ensureActive()
         val row = journal.read(scope, id, admitEvidence) ?: return
+        if (row.owner in pendingRefusals) {
+            if (row.progress.phase == GuestDeliveryPhase.CALENDAR_REJECTED ||
+                journal.calendarRejected(row, admitEvidence)) pendingRefusals.remove(row.owner)
+            return
+        }
         val revoked = AtomicBoolean(false)
         fun active(): Boolean {
             if (!operation.isActive || !admitWrite(scope)) revoked.set(true)
@@ -53,7 +73,14 @@ internal class GuestDeliveryWorker(private val journal: GuestDeliveryJournal, pr
                 val calendar = observe { transport.prepareCalendar(row) } ?: return
                 if (!journal.claimCalendar(row, writeLease)) return
                 operation.ensureActive()
-                if (active()) observe { calendar.send(::active) }
+                if (active() && observe { calendar.send(::active) } == GuestCalendarSubmission.REJECTED) {
+                    val unknown = row.advance(row.progress.claimCalendar()) ?: return
+                    pendingRefusals.add(row.owner)
+                    withContext(NonCancellable) {
+                        if (journal.calendarRejected(unknown, admitEvidence)) pendingRefusals.remove(row.owner)
+                    }
+                    operation.ensureActive()
+                }
             }
             GuestDeliveryPhase.CALENDAR_UNKNOWN -> {
                 if (!admitEvidence(scope)) return
@@ -61,7 +88,7 @@ internal class GuestDeliveryWorker(private val journal: GuestDeliveryJournal, pr
                 operation.ensureActive()
                 journal.calendarVerified(row, proof, admitEvidence)
             }
-            GuestDeliveryPhase.MAIL_UNKNOWN, GuestDeliveryPhase.BOTH_PROVEN -> Unit
+            GuestDeliveryPhase.MAIL_UNKNOWN, GuestDeliveryPhase.BOTH_PROVEN, GuestDeliveryPhase.CALENDAR_REJECTED -> Unit
         }
     }
 

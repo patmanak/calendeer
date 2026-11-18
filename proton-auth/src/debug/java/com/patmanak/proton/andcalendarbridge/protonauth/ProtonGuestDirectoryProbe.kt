@@ -5,25 +5,11 @@ import com.patmanak.proton.andcalendarbridge.sync.AccountId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.*
 import me.proton.core.crypto.android.context.AndroidCryptoContext
 import me.proton.core.key.data.api.KeyApi
 import me.proton.core.key.data.api.response.toPublicAddressInfo
 import me.proton.core.key.domain.entity.key.*
 import me.proton.core.network.data.ApiProvider
-import me.proton.core.network.data.protonApi.BaseRetrofitApi
-import okhttp3.ResponseBody
-import retrofit2.http.GET
-import retrofit2.http.Streaming
-import retrofit2.http.Query
-
-internal interface GuestMailSettingsReadApi : BaseRetrofitApi {
-    @Streaming @GET("mail/v4/settings") suspend fun settings(): ResponseBody
-    @Streaming @GET("core/v4/addresses/canonical")
-    suspend fun canonical(@Query("Emails[]") email: String): ResponseBody
-    @Streaming @GET("contacts/v4/contacts/emails")
-    suspend fun contacts(@Query("Page") page: Int, @Query("PageSize") size: Int): ResponseBody
-}
 
 /** Read-only service observation. Reports no Mail settings, public keys, addresses or stable IDs. */
 object ProtonGuestDirectoryProbe {
@@ -54,15 +40,9 @@ object ProtonGuestDirectoryProbe {
                 }
                 checkpoint()
                 failure = Status.SETTINGS_UNAVAILABLE
-                provider.get<GuestMailSettingsReadApi>(sessionId = session.sessionId)
+                val mime = provider.get<GuestMailSettingsReadApi>(sessionId = session.sessionId)
                     .invoke(forceNoRetryOnConnectionErrors = true) {
-                        settings().use {
-                            val response = Json.parseToJsonElement(CalendarCatalogBodyReader.read(it)).jsonObject
-                            require(response.number("Code") == 1000L)
-                            val settings = response.getValue("MailSettings").jsonObject
-                            require(settings.string("DraftMIMEType") in setOf("text/plain", "text/html") &&
-                                settings.number("PGPScheme") in setOf(1L, 2L, 4L, 8L, 16L, 32L))
-                        }
+                        settings().use { guestDraftMimeType(CalendarCatalogBodyReader.read(it)) }
                     }.valueOrThrow
                 checkpoint()
                 failure = Status.KEYS_UNAVAILABLE
@@ -82,26 +62,14 @@ object ProtonGuestDirectoryProbe {
                 checkpoint()
                 val kind = guestDirectoryKind(info, legacy.recipient, legacy.keys.isNotEmpty())
                 if (kind != Status.INTERNAL_KEY_OBSERVED) return@withLock kind
-                val primary = info.address.keys.singleOrNull { it.publicKey.isPrimary }
-                if (primary == null || !primary.canEncryptEmail() || !primary.canVerifyEmail() ||
-                    primary.source?.let { it != PublicAddressKeySource.Internal } == true) return@withLock Status.UNSUPPORTED_KEY_SET
+                val primary = agreedGuestMailKey(guest, info, legacy, mime)?.key ?: return@withLock Status.UNSUPPORTED_KEY_SET
                 val pgp = AndroidCryptoContext().pgpCrypto
-                if (pgp.isKeyExpired(primary.publicKey.key) || pgp.isKeyRevoked(primary.publicKey.key)) return@withLock Status.UNSUPPORTED_KEY_SET
+                if (pgp.isKeyExpired(primary.key) || pgp.isKeyRevoked(primary.key)) return@withLock Status.UNSUPPORTED_KEY_SET
                 if (!preferences) return@withLock Status.INTERNAL_KEY_OBSERVED
                 val reads = provider.get<GuestMailSettingsReadApi>(sessionId = session.sessionId)
                 failure = Status.CANONICAL_UNAVAILABLE
                 val canonicalGuest = reads.invoke(forceNoRetryOnConnectionErrors = true) {
-                    canonical(guest).use {
-                        val root = Json.parseToJsonElement(CalendarCatalogBodyReader.read(it)).jsonObject
-                        require(root.number("Code") == 1001L)
-                        val row = root.getValue("Responses").jsonArray.single().jsonObject
-                        require(row.string("Email").equals(guest, true))
-                        val reply = row.getValue("Response").jsonObject
-                        require(reply.number("Code") == 1000L)
-                        reply.string("CanonicalEmail").also { email ->
-                            require(email.length in 3..254 && email.matches(Regex("[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+")))
-                        }
-                    }
+                    canonical(guest).use { canonicalGuestMailbox(guest, CalendarCatalogBodyReader.read(it)) }
                 }.valueOrThrow
                 checkpoint()
                 failure = Status.CONTACT_PREFERENCES_UNAVAILABLE
@@ -110,7 +78,12 @@ object ProtonGuestDirectoryProbe {
                     reads.invoke(forceNoRetryOnConnectionErrors = true) { contacts(page, size) }.valueOrThrow
                 }
                 checkpoint()
-                status
+                when (status) {
+                    GuestContactMatch.UNAVAILABLE -> Status.CONTACT_PREFERENCES_UNAVAILABLE
+                    GuestContactMatch.CUSTOM -> Status.INTERNAL_CUSTOM_CONTACT
+                    GuestContactMatch.DEFAULT -> Status.INTERNAL_DEFAULT_CONTACT
+                    GuestContactMatch.ABSENT -> Status.INTERNAL_NO_MATCHING_CONTACT
+                }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
           catch (_: Exception) { failure }
