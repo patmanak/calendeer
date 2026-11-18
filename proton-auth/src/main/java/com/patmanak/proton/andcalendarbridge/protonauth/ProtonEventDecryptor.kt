@@ -50,7 +50,7 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
     }
     suspend fun decodePage(user: UserId, calendar: String, bootstrap: JsonObject, rows: List<JsonObject>, expectedUid: String? = null): EventDecodeResult {
         return withCalendarKeys(user, calendar, bootstrap) { calendarKeys, addresses ->
-            decodeRows(calendar, bootstrap, rows, expectedUid, calendarKeys, addresses)
+            decodeRows(user, calendar, bootstrap, rows, expectedUid, calendarKeys, addresses)
         }
     }
 
@@ -317,7 +317,7 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
                 context.ensureActive()
                 val original = basis.originalRow
                 ProtonSeriesEventUpdate.qualify(original, master.content)
-                val decoded = decodeRows(scope.calendar.value, observedBootstrap, listOf(original), uid, keys, addresses)
+                val decoded = decodeRows(session.userId, scope.calendar.value, observedBootstrap, listOf(original), uid, keys, addresses)
                 require(decoded.deferred.isEmpty() && decoded.changes.singleOrNull() == master)
                 require(ProtonEventColourPolicy.accepts(candidate.content.colorRgb))
                 val selected = ProtonCreateContextPolicy.select(scope, frozenMetadata, observedBootstrap, addresses)
@@ -386,7 +386,7 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
                 // Decode the same frozen observation with the already unlocked keys and addresses.
                 // Compare before patching/signing/sealing; never normalize away an intent mismatch.
                 if (expectedBase != null) {
-                    val decoded = decodeRows(scope.calendar.value, frozenBootstrap, listOf(original),
+                    val decoded = decodeRows(session.userId, scope.calendar.value, frozenBootstrap, listOf(original),
                         expectedUid, keys, addresses)
                     if (decoded.deferred.isNotEmpty() || decoded.changes.singleOrNull() != expectedBase)
                         unsupportedEvents()
@@ -537,9 +537,10 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
           catch (_: Exception) { unsupportedEvents() }
     }
 
-    private fun decodeRows(calendar: String, bootstrap: JsonObject, rows: List<JsonObject>, expectedUid: String?,
+    private fun decodeRows(user: UserId, calendar: String, bootstrap: JsonObject, rows: List<JsonObject>, expectedUid: String?,
         calendarKeys: KeyHolderContext, addresses: List<UserAddress>): EventDecodeResult {
         val pageBudget = EventDecodeBudget()
+        val editorOwner by lazy(LazyThreadSafetyMode.NONE) { personalSeriesEditorOwner(user, calendar, bootstrap, addresses) }
         val changes = mutableListOf<RemoteChange.Upsert>()
         val deferred = mutableListOf<DeferredEventContent>()
         rows.forEach { row ->
@@ -550,6 +551,7 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
             val eventBudget = EventTextBudget()
             try {
             val texts = mutableListOf<String>()
+            var verifiedEncryptedShared: String? = null
             for (field in listOf("SharedEvents", "CalendarEvents", "AttendeesEvents")) {
                 for (element in row.array(field)) {
                     val part = element as? JsonObject ?: unsupportedEvents()
@@ -564,12 +566,15 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
                     }
                     eventBudget.consume(plain)
                     if (type and 2L != 0L && !verify(part, plain, addresses)) throw UnverifiedEventContent()
+                    if (field == "SharedEvents" && type == 3L) verifiedEncryptedShared = plain
                     texts.add(plain)
                 }
             }
             val content = ProtonICalendar.parse(texts, row, bootstrap, expectedUid).copy(colorRgb = row.eventColorRgb())
             pageBudget.accept(eventBudget)
-            changes.add(RemoteChange.Upsert(eventId, revision, content))
+            val editorEligible = content.recurrence?.isMaster == true &&
+                personalSeriesEditorEligible(row, content, verifiedEncryptedShared, editorOwner)
+            changes.add(RemoteChange.Upsert(eventId, revision, content, personalSeriesEditorEligible = editorEligible))
             } catch (cancelled: CancellationException) { throw cancelled }
               catch (_: UnverifiedEventContent) {
                 deferred.add(DeferredEventContent(eventId, revision, DeferredEventReason.UNVERIFIED_CONTENT))

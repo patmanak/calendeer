@@ -70,11 +70,28 @@ sealed interface RemoteChange {
     val eventId: EventId
     val revision: Revision
 
-    data class Upsert(
+    class Upsert(
         override val eventId: EventId,
         override val revision: Revision,
         val content: EventContent,
-    ) : RemoteChange
+        /** Local display evidence for this exact observation. It grants no write authority. */
+        val personalSeriesEditorEligible: Boolean = false,
+    ) : RemoteChange {
+        fun copy(eventId: EventId = this.eventId, revision: Revision = this.revision,
+            content: EventContent = this.content, personalSeriesEditorEligible: Boolean =
+                this.personalSeriesEditorEligible && eventId == this.eventId && revision == this.revision && content == this.content
+        ) = Upsert(eventId, revision, content, personalSeriesEditorEligible)
+
+        operator fun component1() = eventId
+        operator fun component2() = revision
+        operator fun component3() = content
+
+        // Historical intent and readback proofs compare remote state. Display evidence can be refreshed separately.
+        override fun equals(other: Any?) = other is Upsert &&
+            eventId == other.eventId && revision == other.revision && content == other.content
+        override fun hashCode() = (31 * eventId.hashCode() + revision.hashCode()) * 31 + content.hashCode()
+        override fun toString() = "Upsert(REDACTED)"
+    }
 
     /** Only an explicit authoritative tombstone can request a provider deletion. */
     data class Deleted(override val eventId: EventId, override val revision: Revision) : RemoteChange

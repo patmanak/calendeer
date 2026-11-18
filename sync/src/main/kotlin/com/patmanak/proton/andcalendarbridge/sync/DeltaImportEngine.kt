@@ -174,9 +174,10 @@ class DeltaImportEngine(private val store: SyncStore, private val remote: Calend
     private fun DeltaSyncTransaction.apply(scope: CalendarScope, change: RemoteChange) {
         val previous = remote(change.eventId)
         if (previous?.revision == change.revision && previous != change) fail("Reused remote revision")
-        if (previous != change) putRemote(change)
+        val changed = !previous.sameProjectionAs(change)
+        if (changed) putRemote(change)
         if (hasPendingMutation(change.eventId)) removeProjection(change.eventId)
-        else if (previous != change || deferred(change.eventId) != null) putProjection(ProjectionIntent(scope, change))
+        else if (changed || deferred(change.eventId) != null) putProjection(ProjectionIntent(scope, change))
     }
     private fun validateCursor(cursor: OpaqueCursor) {
         if (cursor.format != remote.deltaFormat || cursor.value.isBlank()) fail("Incompatible delta cursor")

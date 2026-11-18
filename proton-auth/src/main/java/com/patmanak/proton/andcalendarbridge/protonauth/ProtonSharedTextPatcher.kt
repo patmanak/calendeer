@@ -257,7 +257,8 @@ internal object ProtonSharedTextPatcher {
     }
 
     /** Signed identity/base admission before crypto transformation; no clock advance or output write. */
-    fun assertSeriesBase(original: ProtonEventTextParts, expectedUid: String, before: EventContent) {
+    fun assertSeriesBase(original: ProtonEventTextParts, expectedUid: String, before: EventContent,
+        checkEditMetadata: Boolean = false) {
         try {
             val frozen = SeriesEditProfile.freezeMaster(before)
             val recurrence = requireNotNull(frozen.recurrence)
@@ -270,6 +271,8 @@ internal object ProtonSharedTextPatcher {
                 observed[ProtonSharedTextProperty.LOCATION].orEmpty() == text(frozen.location))
             require(decodeTime(temporalBlocks(plain.clearShared, true)) == frozen.time)
             temporalBlocks(plain.encryptedShared, false)
+            if (checkEditMetadata) personalSequence(metadata(plain.clearShared, true, optionalModificationDates = true),
+                metadata(plain.encryptedShared, false))
         } catch (_: Exception) { throw ProtonPersonalPatchException() }
     }
 
@@ -329,16 +332,7 @@ internal object ProtonSharedTextPatcher {
 
             val clear = metadata(original.clearShared, true, optionalModificationDates = true)
             val secret = metadata(textPatched.encryptedShared, false)
-            val oldStamp = metadataDate(clear.getValue("DTSTAMP"))
-            val created = clear["CREATED"]?.let(::metadataDate)
-            val lastModified = clear["LAST-MODIFIED"]?.let(::metadataDate)
-            require(timestamp >= oldStamp && (lastModified == null || timestamp >= lastModified))
-            require(created == null || (created <= oldStamp && (lastModified == null || created <= lastModified)))
-            require(oldStamp == metadataDate(secret.getValue("DTSTAMP")))
-            val sequence = value(clear.getValue("SEQUENCE"))
-            require(sequence.matches(Regex("[0-9]+")))
-            val number = checkNotNull(sequence.trimStart('0').ifEmpty { "0" }.toLongOrNull())
-            require(number in 0 until Int.MAX_VALUE.toLong())
+            val number = personalSequence(clear, secret, timestamp)
             val stamp = STAMP.format(timestamp.atOffset(ZoneOffset.UTC))
             fun replace(text: String, edits: List<Edit>): String {
                 var result = text
@@ -601,6 +595,18 @@ internal object ProtonSharedTextPatcher {
     }
 
     private fun value(block: Block): String = block.logical.substring(property(block.logical).second.length + 1)
+
+    private fun personalSequence(clear: Map<String, Block>, secret: Map<String, Block>, timestamp: Instant? = null): Long {
+        val oldStamp = metadataDate(clear.getValue("DTSTAMP"))
+        val created = clear["CREATED"]?.let(::metadataDate)
+        val lastModified = clear["LAST-MODIFIED"]?.let(::metadataDate)
+        require(timestamp == null || (timestamp >= oldStamp && (lastModified == null || timestamp >= lastModified)))
+        require(created == null || (created <= oldStamp && (lastModified == null || created <= lastModified)))
+        require(oldStamp == metadataDate(secret.getValue("DTSTAMP")))
+        val sequence = value(clear.getValue("SEQUENCE"))
+        require(sequence.matches(Regex("[0-9]+")))
+        return checkNotNull(sequence.trimStart('0').ifEmpty { "0" }.toLongOrNull()).also { require(it in 0 until Int.MAX_VALUE.toLong()) }
+    }
 
     private fun metadataDate(block: Block): Instant {
         val date = value(block)

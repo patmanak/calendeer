@@ -27,6 +27,7 @@ class DeltaImportEngineTest {
         override val format = this@DeltaImportEngineTest.format
         override val deltaFormat = delta
         var notices = listOf(changed)
+        var observedEvent = event
         var reset = false
         var missing = false
         var stopDecode = false
@@ -59,13 +60,22 @@ class DeltaImportEngineTest {
         override suspend fun decodeEvent(received: ReceivedCalendarEvent): DecodedCalendarEvent {
             beforeDecode()
             if (stopDecode) error("Simulated interrupted local decode")
-            return DecodedCalendarEvent(event)
+            return DecodedCalendarEvent(observedEvent)
         }
         override suspend fun refreshContext(scope: CalendarScope) { contexts++ }
     }
     private fun store() = InMemorySyncStore().apply {
         seed(scope, InMemorySyncStore.State(checkpoint = PageCheckpoint(scope, format, traversalComplete = true),
             deltaCursor = start, deltaMore = true))
+    }
+    @Test fun deltaRefreshUpdatesOnlyChangedSeriesEditorEvidenceAndProtectsPendingWork() = runBlocking {
+        val store = store()
+        val remote = Remote()
+        val engine = DeltaImportEngine(store, remote, AccountSerialExecutor())
+        assertSeriesEditorRefresh(store, scope, format, event) {
+            remote.observedEvent = it
+            engine.run(scope, true)
+        }
     }
     @Test fun inheritedContentChangeStartsDurableRescanBeforeEventObligations() = runBlocking {
         val store = store(); val remote = Remote().apply {

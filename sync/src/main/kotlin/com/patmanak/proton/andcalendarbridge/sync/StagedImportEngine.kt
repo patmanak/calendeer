@@ -80,9 +80,10 @@ class StagedImportEngine(
     private fun StagedSyncTransaction.applyChange(scope: CalendarScope, change: RemoteChange) {
         val previous = remote(change.eventId)
         if (previous?.revision == change.revision && previous != change) fail("Revision was reused for different content")
-        if (previous != change) putRemote(change)
+        val changed = !previous.sameProjectionAs(change)
+        if (changed) putRemote(change)
         if (hasPendingMutation(change.eventId)) removeProjection(change.eventId)
-        else if (previous != change || deferred(change.eventId) != null) putProjection(ProjectionIntent(scope, change))
+        else if (changed || deferred(change.eventId) != null) putProjection(ProjectionIntent(scope, change))
     }
 
     private suspend fun <T> transaction(scope: CalendarScope, action: StagedSyncTransaction.() -> T): T =

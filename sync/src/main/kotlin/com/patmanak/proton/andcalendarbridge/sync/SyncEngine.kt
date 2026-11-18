@@ -15,6 +15,11 @@ class AccountSerialExecutor {
 
 data class ImportProgress(val pagesCommitted: Int, val traversalComplete: Boolean)
 
+/** Projection also consumes local display evidence, which historical remote revision equality excludes. */
+fun RemoteChange?.sameProjectionAs(next: RemoteChange): Boolean =
+    this == next && (this as? RemoteChange.Upsert)?.personalSeriesEditorEligible ==
+        (next as? RemoteChange.Upsert)?.personalSeriesEditorEligible
+
 class SyncEngine(
     private val store: SyncStore,
     private val adapter: RemoteCalendarAdapter,
@@ -43,7 +48,7 @@ class SyncEngine(
                         if (previous?.revision == change.revision && previous != change) {
                             fail("Revision was reused for different content")
                         }
-                        if (previous != change) {
+                        if (!previous.sameProjectionAs(change)) {
                             putRemote(change)
                             if (hasPendingMutation(change.eventId)) {
                                 removeProjection(change.eventId)

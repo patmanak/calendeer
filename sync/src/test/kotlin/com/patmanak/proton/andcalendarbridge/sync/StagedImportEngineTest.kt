@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StagedImportEngineTest {
+    @Test fun stagedRefreshUpdatesOnlyChangedSeriesEditorEvidenceAndProtectsPendingWork() = runBlocking {
+        val store = InMemorySyncStore().apply { seed(scope) }
+        val remote = Remote().apply { deferred = emptyList() }
+        val engine = StagedImportEngine(store, remote, AccountSerialExecutor())
+        assertSeriesEditorRefresh(store, scope, format, event("master")) {
+            remote.changes = listOf(it)
+            engine.run(scope, true)
+        }
+    }
+
     private val scope = CalendarScope(AccountId("fixture"), CalendarId("fixture"), 0)
     private val format = AdapterFormat("sealed-fixture", 1)
     private fun event(id: String) = RemoteChange.Upsert(EventId(id), Revision("one"), EventContent("Fixture",

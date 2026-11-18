@@ -38,6 +38,14 @@ class SyncEngineTest {
         store.seed(scope, InMemorySyncStore.State(access = access, mutations = mutableMapOf(mutation.id to mutation)))
     }
 
+    @Test fun directRefreshUpdatesOnlyChangedSeriesEditorEvidenceAndProtectsPendingWork() = runTest {
+        store.seed(scope)
+        assertSeriesEditorRefresh(store, scope, format, event("a")) { observation ->
+            adapter.fetcher = { page(observation) }
+            engine().importPages(scope)
+        }
+    }
+
     @Test fun `bounded import commits progressive pages and resumes from checkpoint`() = runTest {
         adapter.fetcher = { request ->
             when (request.checkpoint.cursor?.value) {
