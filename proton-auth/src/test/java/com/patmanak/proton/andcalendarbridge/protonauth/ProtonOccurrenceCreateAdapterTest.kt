@@ -13,6 +13,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProtonOccurrenceCreateAdapterTest {
+    @Test fun serializedWorkerPortSelectsOnlyTheDedicatedOccurrenceFormatBeforeOpeningStorage() {
+        val worker = SerializedAuthenticationPort({ error("Capability lookup must not build storage") }, {})
+        val intent = Fixture().intent
+        assertEquals(OCCURRENCE_CREATE_SUBMISSION_FORMAT, worker.capturedSubmissionFormat(intent))
+        assertEquals(KNOWN_EMPTY_SUBMISSION_FORMAT, worker.capturedSubmissionFormat(intent.copy(occurrence = null)))
+        assertTrue(worker.supportsCapturedSubmission(OCCURRENCE_CREATE_SUBMISSION_FORMAT))
+    }
+
     private class Fixture {
         val scope = CalendarScope(AccountId("fixture"), CalendarId("calendar"), 0)
         val originalSession = CatalogSession(UserId("fixture"), SessionId("session"))
@@ -123,6 +131,33 @@ class ProtonOccurrenceCreateAdapterTest {
         f.adapter.submit(record, f.reserved.draft, journal)
         assertEquals(0, f.reads); assertEquals(0, f.preparations); assertEquals(0, f.sends); assertEquals(1, journal.claims)
     }
+    @Test fun workerRequiresTheFrozenDraftAndPreparedSnapshotBeforeRequalifyingASend() = runTest {
+        val f = Fixture()
+        val record = f.prepared()
+        val journal = f.journal(record)
+        f.resetCounts()
+        assertSame(CreateSubmissionObservation.Unknown, f.port.submit(record, journal))
+        assertSame(CreateSubmissionObservation.Unknown,
+            f.port.submitCaptured(record.copy(state = CreateAttemptState.OUTCOME_UNKNOWN), f.reserved.draft, journal))
+        assertSame(CreateSubmissionObservation.Unknown,
+            f.port.submitCaptured(record, f.reserved.draft.copy(correlation = MutationId("other-attempt")), journal))
+        assertEquals(0, f.reads)
+        assertEquals(0, f.sends)
+        assertEquals(0, journal.claims)
+        assertEquals(record, journal.value)
+    }
+
+    @Test fun openingTheCapturedOccurrenceRequiresItsCurrentAccount() = runTest {
+        val f = Fixture()
+        val record = f.prepared()
+        f.resetCounts()
+        assertEquals(f.intent.occurrence!!.content, f.port.readCapturedExpectation(record, f.reserved.draft))
+        f.session = CatalogSession(UserId("another-account"), SessionId("another-session"))
+        assertNull(f.port.readCapturedExpectation(record, f.reserved.draft))
+        assertEquals(0, f.reads)
+        assertEquals(0, f.sends)
+    }
+
     @Test fun lostResponseRequiresTheExactAuthenticatedChildAndUnchangedMasterWithoutAnotherSend() = runTest {
         val f = Fixture()
         val record = f.unknownWithChild()

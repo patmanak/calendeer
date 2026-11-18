@@ -62,7 +62,7 @@ internal class ImportCoordinatorCapturedCreates(
             .capture(eventRow, localId, id, timestamp, series, autoProfile, autoOccurrence)
     }
 
-    /** Explicit inactive occurrence capture; no preparation, dispatch or Provider acknowledgement. */
+    /** Retain the occurrence context and stamp its Android row for subsequent dispatch. */
     suspend fun captureLocalOccurrence(target: CalendarScope, master: RemoteChange.Upsert, eventRow: Long,
         localId: LocalEventId, id: MutationId, timestamp: java.time.Instant): LocalEditCaptureResult = mutex.withLock {
         val journal = localCreates ?: return@withLock LocalEditCaptureResult.UNAVAILABLE

@@ -32,12 +32,11 @@ internal class ProtonCreateSubmissionAdapter(private val preparations: CalendarC
     override suspend fun readCapturedExpectation(record: CreateAttemptRecord, expected: CalendarCreateDraft): EventContent? = try {
         val frozen = expected.frozen()
         if (record.format == OCCURRENCE_CREATE_SUBMISSION_FORMAT) {
-            require(record.id == frozen.correlation && record.scope == frozen.scope)
-            ProtonOccurrenceSubmissionCodec(protector).open(record, requireNotNull(frozen.occurrence)).intent.occurrence!!.content
+            occurrences?.readExpectation(record, frozen)
         } else {
-        val submission = ProtonCreateSubmissionCodec.open(record, protector)
-        qualifyCaptured(record, submission, frozen)
-        frozen.canonicalContent(submission.uid)
+            val submission = ProtonCreateSubmissionCodec.open(record, protector)
+            qualifyCaptured(record, submission, frozen)
+            frozen.canonicalContent(submission.uid)
         }
     } catch (cancelled: CancellationException) { throw cancelled }
       catch (_: Exception) { null }
@@ -54,8 +53,9 @@ internal class ProtonCreateSubmissionAdapter(private val preparations: CalendarC
         if (stored.format != record.format || stored.protectedPayload != record.protectedPayload)
             createUnavailable(CreatePreparationFailure.CONTEXT)
         if (stored.format == OCCURRENCE_CREATE_SUBMISSION_FORMAT) {
-            if (stored.state == CreateAttemptState.OUTCOME_UNKNOWN) return@guarded CreateSubmissionObservation.Unknown
-            return@guarded occurrences?.submit(stored, requireNotNull(expected), journal) ?: CreateSubmissionObservation.Unknown
+            if (record != stored || stored.state != CreateAttemptState.PREPARED || expected?.occurrence == null)
+                return@guarded CreateSubmissionObservation.Unknown
+            return@guarded occurrences?.submit(stored, expected, journal) ?: CreateSubmissionObservation.Unknown
         }
         if (stored.state == CreateAttemptState.OUTCOME_UNKNOWN) return@guarded inspectWithExpectation(stored, expected)
         val submission = ProtonCreateSubmissionCodec.open(stored, protector)

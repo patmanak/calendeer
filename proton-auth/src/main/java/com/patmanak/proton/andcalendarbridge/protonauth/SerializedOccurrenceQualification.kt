@@ -7,7 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** A qualification port for one frozen occurrence and one attempt. Never advertised by the system worker. */
+/** Narrows the authenticated submission adapter to the single frozen attempt enrolled by a qualification probe. */
 internal class SerializedOccurrenceQualification(private val dispatcher: CoroutineDispatcher, private val lock: Mutex,
     private val authenticated: () -> Boolean, private val runtime: () -> ProtonAuthenticationGraph?) {
     fun forAttempt(intent: LocalCreateIntent, attempt: MutationId, accountHash: String): CalendarCreateSubmissionPort {
@@ -17,7 +17,7 @@ internal class SerializedOccurrenceQualification(private val dispatcher: Corouti
             lock.withLock {
                 val graph = requireNotNull(runtime())
                 check(authenticated() && graph.matchesIdentityHash(frozen.scope.account, accountHash))
-                operation(requireNotNull(graph.occurrenceQualification).invoke())
+                operation(requireNotNull(graph.submissions))
             }
         }
         fun matches(record: CreateAttemptRecord, expected: CalendarCreateDraft) = record.scope == frozen.scope && record.id == attempt &&

@@ -12,7 +12,7 @@ internal fun interface OccurrenceCreateCryptography {
         metadata: JsonObject, bootstrap: JsonObject, row: JsonObject): CreateAttemptRecord
 }
 
-/** Inactive extension of CREATE. The caller's journal owns final native/SQL admission.
+/** The caller's journal owns final native/SQL admission for a first detached occurrence.
  * UNKNOWN submission is inert. Its separate inspector has no journal or transport permit. */
 internal class ProtonOccurrenceCreateAdapter(private val sessions: CatalogSessionSource,
     private val context: EventContextRefresher, private val metadata: CreateCalendarMetadataRemote,
@@ -21,6 +21,14 @@ internal class ProtonOccurrenceCreateAdapter(private val sessions: CatalogSessio
     private val protector: EventPayloadProtector, private val childVerifier: OccurrenceChildVerifier) {
     private val codec = ProtonOccurrenceSubmissionCodec(protector)
     private val family = ProtonCreatedEventReadback(sessions, remote, events, CreateEventVerifier { _, _, _, _, _, _ -> null }, verifier)
+
+    suspend fun readExpectation(record: CreateAttemptRecord, draft: CalendarCreateDraft): EventContent {
+        require(record.id == draft.correlation && record.scope == draft.scope)
+        val session = session(record.scope)
+        val retained = codec.open(record, requireNotNull(draft.occurrence))
+        checkSession(session)
+        return requireNotNull(retained.intent.occurrence).content
+    }
 
     suspend fun prepare(draft: CalendarCreateDraft): PreparedCalendarCreate = guarded {
         val frozen = draft.frozen()

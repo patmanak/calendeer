@@ -143,7 +143,7 @@ interface CalendarProjection {
     suspend fun captureOwnedSeriesEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = null
     /** Assertion-only recovery for an exact verified series edit bearing the old native editor's owner label. */
     suspend fun observeVerifiedSeriesEdit(result: PersonalUpdateVerifiedResult): OwnedLocalEditSnapshot? = null
-    /** Inactive first-occurrence observation only; no durable claim, preparation, upload or ACK. */
+    /** Observe the master and its first edited occurrence before the worker reserves a capture. */
     suspend fun captureOwnedOccurrenceEdit(scope: CalendarScope, master: RemoteChange.Upsert,
         childRow: Long): OwnedOccurrenceEditSnapshot? = null
     suspend fun captureAndStampOccurrence(intent: LocalCreateIntent, childRow: Long): OwnedOccurrenceEditSnapshot? = null

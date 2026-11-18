@@ -60,8 +60,8 @@ maintainer approval and the [distribution checks](FDROID.md).
   Initial CREATE captures reminders/color with personal-v3. Finite DAILY CREATE (COUNT 2–366, INTERVAL 1–365) uses
   capsule v4 and fingerprint v2, with a guarded native profile chosen before reservation.
   Whole finite DAILY personal masters without exceptions use series-v3 from ordinary/transferred capture through crypto, readback and native/SQL ACK.
-- In the current app, choosing “Only this event” in an Android calendar saves the edit on the phone. Proton Calendar still shows the original occurrence.
-  In a scoped /e/OS Calendar trial, a single-use test port verified the signed exception and unchanged master on Proton, acknowledged the Android row and recovered after reopening.
+- The production worker uploads the first individual edit to an eligible imported personal DAILY series. Existing exceptions, guests and masters without a signed SEQUENCE remain unsupported.
+  E4 on /e/OS Calendar: with Calendeer closed, renaming the middle of three timed events triggered automatic upload and native acknowledgement. An independent Proton read verified the signed exception and unchanged master.
   Compatible master updates preserve a newer local child edit.
   Removal planning checks signed family members and preserves existing exclusions.
   Whole-series deletion can prepare a sealed batch and inspect each member after an

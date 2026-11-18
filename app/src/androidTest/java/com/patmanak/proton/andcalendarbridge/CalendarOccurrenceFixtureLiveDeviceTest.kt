@@ -2,12 +2,16 @@
 package com.patmanak.proton.andcalendarbridge
 
 import android.content.Context
+import android.content.ContentResolver
+import android.provider.CalendarContract
 import android.provider.CalendarContract.Events
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.patmanak.proton.andcalendarbridge.data.calendar.AndroidCalendarProjection
 import com.patmanak.proton.andcalendarbridge.data.importing.ImportStore
 import com.patmanak.proton.andcalendarbridge.data.outgoing.CreateAttemptStore
+import com.patmanak.proton.andcalendarbridge.data.outgoing.LocalCreateStore
+import com.patmanak.proton.andcalendarbridge.data.outgoing.SystemCreateWorkStatus
 import com.patmanak.proton.andcalendarbridge.data.outgoing.SystemCreateWorkStore
 import com.patmanak.proton.andcalendarbridge.protonauth.ProtonAuthentication
 import com.patmanak.proton.andcalendarbridge.protonauth.ProtonCreateSubmissionProbe
@@ -31,7 +35,7 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
     @Test fun enrollRemoteMasterForClientEdit() = runBlocking {
         val args = InstrumentationRegistry.getArguments()
         val phase = args.getString("occurrenceFixturePhase")
-        assumeTrue(phase in setOf("OPEN", "CLOSE", "SEED", "PROJECT", "CHILD"))
+        assumeTrue(phase in setOf("OPEN", "CLOSE", "SEED", "PROJECT", "CHILD", "VERIFY_WORKER"))
         val token = requireNotNull(args.getString("occurrenceFixture"))
         val enrollment = requireNotNull(args.getString("occurrenceAccountHash"))
         require(token.matches(Regex("[a-f0-9]{12}")) && enrollment.matches(Regex("[a-f0-9]{64}")))
@@ -40,7 +44,8 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
         compose.waitUntil(60_000) { app.imports.state.value.let { it.authenticated && it.hasPermission && it.selections.isNotEmpty() } }
         val account = app.imports.state.value.selections.map { it.scope.account }.distinct().single()
         check(ProtonCreateSubmissionProbe.matchesAccount(app, account, enrollment))
-        val dedicated = "Calendeer QA Personal Worker"
+        val worker = args.getString("occurrenceWorkerFixture") == "true"
+        val dedicated = if (worker) "Calendeer QA Automatic Worker" else "Calendeer QA Personal Worker"
         if (phase == "OPEN") compose.runOnUiThread { app.calendarCatalog.refresh() }
         compose.waitUntil(60_000) { app.imports.state.value.selections.any {
             it.scope.account == account && it.summary.title == dedicated && it.available } }
@@ -61,6 +66,16 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
             if (!prefs.contains("opened-calendar")) check(prefs.edit().putString("opened-calendar", scopeHash)
                 .putLong("opened-generation", target.generation).commit())
             check(matchesOpen())
+            if (worker) {
+                val native = AndroidCalendarProjection(app).apply { admitOperation = { true } }
+                val androidAccount = native.accountFor(account)
+                check(ContentResolver.getMasterSyncAutomatically() &&
+                    ContentResolver.getSyncAutomatically(androidAccount, CalendarContract.AUTHORITY)) { "Automatic calendar uploads are disabled" }
+                SystemCreateWorkStore(app).use { modes ->
+                    check(app.imports.state.value.selections.none { it.scope != target && modes.modeEnabled(it.scope) })
+                }
+                if (editable()) SystemWorkerFixtureAudit.assertQuiescent(app, native, target, allowPendingIncoming = true)
+            }
             if (!editable()) {
                 val native = AndroidCalendarProjection(app).apply { admitOperation = { true } }
                 SystemWorkerFixtureAudit.assertQuiescent(app, native, target, allowPendingIncoming = true)
@@ -136,7 +151,7 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
                 delay(5_000)
             } while (true)
         }
-        if (phase == "CHILD") {
+        if (phase == "CHILD" || phase == "VERIFY_WORKER") {
             val parent = prefs.getLong("row", -1)
             val calendar = prefs.getLong("nativeCalendar", -1)
             check(parent > 0 && calendar > 0)
@@ -149,6 +164,31 @@ class CalendarOccurrenceFixtureLiveDeviceTest {
             if (!prefs.contains("capture")) check(prefs.edit().putLong("child", row)
                 .putString("capture", Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()).commit())
             check(prefs.getLong("child", -1) == row)
+            if (phase == "VERIFY_WORKER") {
+                check(worker && current())
+                val work = SystemCreateWorkStore(app).use { checkNotNull(it.read(target, row)) }
+                check(work.status == SystemCreateWorkStatus.COMPLETE) { "Automatic worker has not completed" }
+                val saved = LocalCreateStore(app).use { store ->
+                    store.admitCapture = { it == target && current() }
+                    checkNotNull(store.readSubmission(target, work.localId))
+                }
+                val reserved = saved.reservation
+                val edit = checkNotNull(reserved.intent.occurrence)
+                check(reserved.isOccurrence && reserved.attempt == work.attempt && reserved.intent.reservation.id == work.captureId &&
+                    edit.master.eventId == event && hash(edit.master.revision.value) == prefs.getString("revision", null) &&
+                    edit.original == RecurrencePoint.Timed(slot) && edit.content.title == "Calendeer exception $token")
+                val record = CreateAttemptStore(app).use { checkNotNull(it.read(target, work.attempt)) }
+                check(record.state == CreateAttemptState.OUTCOME_UNKNOWN && record.format == port.occurrenceSubmissionFormat)
+                val observed = port.inspectCaptured(record, reserved.draft) as? CreateSubmissionObservation.Verified
+                    ?: error("Signed child and unchanged master have not been verified")
+                check(observed.attempt == CreateAttemptIdentity.of(record) && observed.event.content == edit.content)
+                ImportStore(app).use { store ->
+                    store.admitTransaction = { it == target && current() }
+                    val role = checkNotNull(store.capturedHandoff(target, observed.event.eventId))
+                    check(role.state == CapturedCreateHandoffState.RELEASED && role.frame.base == observed.event &&
+                        role.frame.occurrenceMaster == edit.master && observed.event.eventId != event)
+                }
+            }
         }
     }
 

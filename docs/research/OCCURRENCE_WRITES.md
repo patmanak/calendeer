@@ -1,9 +1,9 @@
 # Single-occurrence edits: source contract and admission
 
-Study date: 2026-11-17. This is L9d source evidence, not an activated capability
-or proof of service compatibility. The [recurrence plan](RECURRENCE_WRITES.md)
-and its concurrency limits still apply. No upstream application code is added by
-this study. Sources were read, not executed.
+The L9d source study (2026-11-17) defines the contract for the first exception.
+The [physical-device trial](#first-detached-occurrence-qualification) covers the
+production worker. The [recurrence plan](RECURRENCE_WRITES.md) describes the
+concurrency limits.
 
 ## Pinned official implementation
 
@@ -115,7 +115,7 @@ crypto with controlled HTTP, independent readback, native/SQL ACK and interrupte
 recovery in E3. Then qualify one authorized live test occurrence. E4 clients remain
 grouped separately; source knowledge alone does not enable a worker route.
 
-## Inactive native observation
+## Native observation
 
 `captureOwnedOccurrenceEdit` is a separate assertion-only observation on the
 existing projection port. `calendeer-native-occurrence` version 1 snapshots an
@@ -128,11 +128,10 @@ row locators stay outside it. No identity is stamped and neither row is cleaned.
 Transferred CREATE provenance, additional exceptions, unsupported fields and an
 unwitnessed absent child color under a colored master remain held. A dirty child
 can outlive display-mode changes and parent reprojection. This native profile
-does not prove a signed parent SEQUENCE or complete remote membership. It has no
-durable request, preparation or worker route; those need independently versioned
-extensions of the existing stores and the remaining adapter/recovery gates.
+does not prove a signed parent SEQUENCE or complete remote membership. The worker
+obtains that evidence independently during authenticated preparation and claim.
 
-## Inactive durable local capture
+## Durable local capture
 
 The explicit `captureLocalOccurrence` entry point extends the existing capture
 journal. A locally captured master with authenticated editor evidence uses snapshot
@@ -151,10 +150,10 @@ Caller cancellation is checked before the batch and after its return. A lost
 reply can leave a committed marker; recovery inspects it rather than writing again.
 
 This is not request capsule v4 or dispatch fingerprint v2: those historical
-contracts remain frozen. Existing preparation, submission and fingerprint paths
-reject occurrence captures. No worker route, network preparation or ACK is enabled.
+contracts remain frozen. The worker carries the original captured intent into
+occurrence-specific preparation, submission, readback and acknowledgement.
 
-## Inactive occurrence request identity
+## Occurrence request identity
 
 An explicit dispatch fingerprint v3 binds the frozen master event ID, revision,
 UID, canonical rule and personal content, original DATE or DATE-TIME slot, and
@@ -176,7 +175,7 @@ transactional migrations; prior payloads, evidence and acknowledgement states
 are copied unchanged. No occurrence preparation, worker, readback or native/SQL
 acknowledgement route is activated by this storage contract.
 
-## Inactive source-preserving cryptographic preparation
+## Source-preserving cryptographic preparation
 
 The explicit decryptor entry point verifies the captured master's shared
 signatures and exact full decoded base, then applies the existing closed series
@@ -198,17 +197,17 @@ HTML/entity-sensitive characters remain unsupported until the browser's
 sanitization semantics are qualified; unchanged rich titles can keep personal
 reminder/color edits. Their retained source is never sanitized or discarded.
 
-The result is an inactive v5 capsule. This operation has no HTTP, persistence,
+The result is a v5 capsule. This operation has no HTTP, persistence,
 claim or sending path. Its caller must still obtain fresh authenticated context,
 qualify the complete remote/native family and recheck admission before dispatch.
 Independent family readback and native/SQL acknowledgement remain separate gates.
 
-## Inactive submission qualification
+## Submission qualification
 
 An explicit occurrence reservation carries the complete retained intent through
 the existing submission store and a context-bound draft. Historical constructors,
 preparers, codecs and the original transport-permit constructor keep their strict
-refusals. Production assembly does not install the new adapter capability.
+refusals. The production port exposes v5 only through the captured-draft operations.
 
 Staging and final claim compare the original durable capture context, stamped
 native child and complete native family, projected/current master and absence of
@@ -231,7 +230,7 @@ retained payload cannot regenerate one; a retained unclaimed payload may use the
 existing explicit qualified resume policy. Occurrence staging checks editable
 consent before reserving this right and during qualification and retention.
 
-## Inactive independent occurrence readback
+## Independent occurrence readback
 
 The explicit captured inspector can now open an UNKNOWN v5 attempt with its
 retained intent. A bounded authenticated UID query must return exactly two
@@ -246,7 +245,8 @@ that ID. Missing responses still require the full independent proof.
 
 These reads do not provide an atomic server snapshot. Incomplete or conflicting
 observations remain UNKNOWN. Inspection has no journal or send capability.
-The production assembly keeps the occurrence adapter disabled.
+After the initial submission the worker attempts readback in the same pass.
+If proof is incomplete, a later pass inspects the retained attempt without resubmitting.
 
 ## First detached occurrence qualification
 
@@ -254,13 +254,19 @@ A physical /e/OS Calendar trial created a three-instance timed DAILY master on
 the test service. The client edited the middle instance. The scoped submission
 verified the child and unchanged master, acknowledged the original Android row,
 and completed handoff. A second, inspection-only run reopened the retained result.
-This trial used the scoped port. The automatic production worker still needs
-qualification from client save through upload with the app closed.
+This first trial used the scoped port.
 
-The generic system worker selects the occurrence path only when its submission
-port advertises the capability. The shipped authentication facade keeps it
-disabled. A debug-only probe can obtain a serialized port restricted to a
-single frozen intent, attempt, calendar generation and verified account hash.
+A second physical /e/OS Calendar trial exercised automatic sync on a fresh
+three-instance timed DAILY series. The client renamed only the middle instance.
+With the Calendeer activity closed and without a manual sync, the original
+Android child row was acknowledged. A subsequent read-only inspection found
+completed worker state, a released handoff and exactly the signed child and
+unchanged master on Proton. Other client, field and recurrence combinations
+were outside this trial.
+
+The production worker uses the account-serialized v5 port. The debug-only probe
+restricts the same port to one frozen intent, attempt, calendar generation and
+verified account hash.
 
 `CalendarScopedOccurrenceLiveDeviceTest.qualifyOneRetainedClientEdit` requires a
 synthetic timed series with a signed, supported source and no remote exception.
@@ -272,6 +278,9 @@ For a dedicated QA calendar, `CalendarOccurrenceFixtureLiveDeviceTest` can
 enroll the test calendar, verify its queues, open editable mode temporarily,
 create the synthetic master once, and observe its import and the client's child.
 Its `CLOSE` phase restores read-only mode if the fixture enabled editing.
+With `occurrenceWorkerFixture=true`, save the edit in the calendar client and
+wait for native acknowledgement before starting `VERIFY_WORKER`. This phase
+checks the completed system work and independently reads the remote family.
 
 The instrumentation arguments are `occurrenceLivePhase` (`CHECK`, `SEND` or `INSPECT`),
 `occurrenceFixture` (12 lowercase hex digits), `occurrenceAccountHash` (the
