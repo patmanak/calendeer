@@ -135,7 +135,9 @@ extensions of the existing stores and the remaining adapter/recovery gates.
 ## Inactive durable local capture
 
 The explicit `captureLocalOccurrence` entry point extends the existing capture
-journal. Local snapshot schema 4 wraps an unchanged historical flat-content
+journal. A locally captured master with authenticated editor evidence uses snapshot
+schema 5 to retain that evidence across restart. Schema 4 omits the evidence.
+Both use the same remote capsule. Local snapshot schema 4 wraps an unchanged historical flat-content
 encoding with the exact bounded master and original slot. The journal commits
 that context together with its one-shot reservation before any native stamp.
 A scoped unique index reserves the master/UID/slot across local identities.
@@ -248,6 +250,13 @@ The production assembly keeps the occurrence adapter disabled.
 
 ## First detached occurrence qualification
 
+A physical /e/OS Calendar trial created a three-instance timed DAILY master on
+the test service. The client edited the middle instance. The scoped submission
+verified the child and unchanged master, acknowledged the original Android row,
+and completed handoff. A second, inspection-only run reopened the retained result.
+This trial used the scoped port. The automatic production worker still needs
+qualification from client save through upload with the app closed.
+
 The generic system worker selects the occurrence path only when its submission
 port advertises the capability. The shipped authentication facade keeps it
 disabled. A debug-only probe can obtain a serialized port restricted to a
@@ -259,12 +268,18 @@ Its title must be `Calendeer series <token>`. Edit one generated instance in
 the calendar client and give the exception the title `Calendeer exception <token>`.
 Select a calendar already enabled for editing. The test does not change settings.
 
-The instrumentation arguments are `occurrenceLivePhase` (`SEND` or `INSPECT`),
+For a dedicated QA calendar, `CalendarOccurrenceFixtureLiveDeviceTest` can
+enroll the test calendar, verify its queues, open editable mode temporarily,
+create the synthetic master once, and observe its import and the client's child.
+Its `CLOSE` phase restores read-only mode if the fixture enabled editing.
+
+The instrumentation arguments are `occurrenceLivePhase` (`CHECK`, `SEND` or `INSPECT`),
 `occurrenceFixture` (12 lowercase hex digits), `occurrenceAccountHash` (the
 authorized identity hash), `occurrenceCalendarHash`, `occurrenceMasterHash`,
 `occurrenceRevisionHash` (SHA-256 of each opaque UTF-8 value), `occurrenceGeneration`,
 `occurrenceOriginalUtc` and `occurrenceCaptureUtc` (whole-second ISO instants).
-Only `SEND` uses `occurrenceChildRow`, solely for initial capture. The attempt
+`CHECK` reads the enrolled child row and verifies its native shape before any reservation.
+`SEND` uses the same `occurrenceChildRow` for initial capture. The attempt
 and capture UUIDs are stable per token. An existing reservation refuses a new
 `SEND`. `INSPECT` requires the original UNKNOWN and never prepares or submits.
 Keep all run-specific arguments and observations private.

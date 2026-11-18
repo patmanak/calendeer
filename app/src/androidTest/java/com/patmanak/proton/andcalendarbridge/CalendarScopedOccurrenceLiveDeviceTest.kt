@@ -26,7 +26,7 @@ class CalendarScopedOccurrenceLiveDeviceTest {
     @Test fun qualifyOneRetainedClientEdit() = runBlocking {
         val args = InstrumentationRegistry.getArguments()
         val phase = args.getString("occurrenceLivePhase")
-        assumeTrue(phase == "SEND" || phase == "INSPECT")
+        assumeTrue(phase == "CHECK" || phase == "SEND" || phase == "INSPECT")
         val token = args.getString("occurrenceFixture").orEmpty()
         require(token.matches(Regex("[a-f0-9]{12}")))
         fun hashArg(key: String) = args.getString(key).orEmpty().also { require(it.matches(Regex("[a-f0-9]{64}"))) }
@@ -67,13 +67,14 @@ class CalendarScopedOccurrenceLiveDeviceTest {
         val existing = CreateAttemptStore(app).use { it.read(target, attempt) }
         val intent = LocalCreateStore(app).use { captures ->
             captures.admitCapture = { it == target }
-            if (phase == "SEND") {
+            if (phase == "SEND" || phase == "CHECK") {
                 check(existing == null && captures.readReservation(target, local) == null)
                 val row = requireNotNull(args.getString("occurrenceChildRow")).toLong()
                 val native = AndroidCalendarProjection(app)
                 native.admitOperation = { itIsCurrent(app, target) }
                 val before = checkNotNull(native.captureOwnedOccurrenceEdit(target, master, row)).candidate
                 check(before.original == RecurrencePoint.Timed(originalSlot) && before.content.title == "Calendeer exception $token")
+                if (phase == "CHECK") return@runBlocking
                 check(app.imports.captureLocalOccurrence(target, master, row, local, capture, timestamp) == LocalEditCaptureResult.RETAINED)
                 check(captures.readIntent(target, local)?.occurrence == before)
             } else check(existing?.state == CreateAttemptState.OUTCOME_UNKNOWN)
