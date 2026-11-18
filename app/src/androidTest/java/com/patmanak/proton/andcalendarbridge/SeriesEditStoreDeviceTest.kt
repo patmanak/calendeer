@@ -168,6 +168,23 @@ class SeriesEditStoreDeviceTest {
             assertNull(retained.seriesProfile); assertEquals(LocalEditState.CONFLICT, retained.state)
         }
     }
+    @Test fun versionTwentySixAndSevenCanStillHaveAnOriginalConflictArchive() {
+        for (version in 26..27) legacy { name, before ->
+            context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+                db.execSQL("ALTER TABLE local_edits ADD COLUMN edit_profile INTEGER NOT NULL DEFAULT 1")
+                db.version = version
+            }
+            ImportStore(context, name).use { store ->
+                val db = store.writableDatabase
+                assertEquals(28, db.version)
+                assertEquals(before, rows(db))
+                db.rawQuery("SELECT edit_profile, detached_family FROM conflict_archives", null).use {
+                    assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)); assertTrue(it.isNull(1))
+                }
+            }
+        }
+    }
+
     @Test fun interruptedProfileMigrationRollsBackSchemaAndPayloadThenReopens() = legacy { name, before ->
         object : SQLiteOpenHelper(context, name, null, 26) {
             override fun onCreate(db: SQLiteDatabase) = error("Legacy database required")

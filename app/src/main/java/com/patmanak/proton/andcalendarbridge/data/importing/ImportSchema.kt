@@ -55,7 +55,13 @@ internal object ImportSchema {
             addLocalEditProfile(db)
             addEditProfile(db, "conflict_archives")
         }
-        if (newVersion >= 28) addDetachedFamilies(db)
+        if (newVersion >= 28) {
+            // Some upgraded databases reached v27 with the original conflict archive layout.
+            // Its existing rows used the simple profile; preserve their bytes and IDs.
+            addLocalEditProfile(db)
+            addEditProfile(db, "conflict_archives")
+            addDetachedFamilies(db)
+        }
     }
 
     private fun addDetachedFamilies(db: SQLiteDatabase) {
