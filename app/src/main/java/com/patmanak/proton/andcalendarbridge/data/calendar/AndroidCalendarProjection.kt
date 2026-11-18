@@ -55,6 +55,7 @@ import com.patmanak.proton.andcalendarbridge.sync.AppliedTitleUpdateAcknowledgem
 import com.patmanak.proton.andcalendarbridge.sync.TextUpdateAcknowledgementReceipt
 import com.patmanak.proton.andcalendarbridge.sync.AppliedTextUpdateAcknowledgement
 import com.patmanak.proton.andcalendarbridge.sync.PersonalUpdateAcknowledgementReceipt
+import com.patmanak.proton.andcalendarbridge.sync.PersonalUpdateVerifiedResult
 import com.patmanak.proton.andcalendarbridge.sync.AppliedPersonalUpdateAcknowledgement
 import com.patmanak.proton.andcalendarbridge.sync.PersonalUpdateContentPolicy
 import com.patmanak.proton.andcalendarbridge.sync.PersonalEditCandidate
@@ -495,6 +496,13 @@ class AndroidCalendarProjection(context: Context,
     }
     override suspend fun captureOwnedSeriesEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = operation {
         captureSimpleSnapshot(scope, base, deleted = false, personal = true, series = true)
+    }
+    override suspend fun observeVerifiedSeriesEdit(result: PersonalUpdateVerifiedResult): OwnedLocalEditSnapshot? = operation {
+        val preparation = result.record.preparation
+        if (!preparation.isSeries) return@operation null
+        val intent = preparation.intent
+        captureSimpleSnapshot(intent.scope, intent.base, deleted = false, personal = true, series = true,
+            verifiedSeriesContent = intent.content)
     }
     override suspend fun captureOwnedOccurrenceEdit(scope: CalendarScope, master: RemoteChange.Upsert,
         childRow: Long): OwnedOccurrenceEditSnapshot? = readOccurrenceEdit(scope, master, childRow)

@@ -156,8 +156,9 @@ internal class ImportCoordinatorPersonalOwner(
             access.read { store.transaction(access.target) { checkpoint?.format } } != record.preparation.intent.format)
             return false
         val durable = access.read { journal.read(access.target, record.id, access.admit) } ?: return false
+        val verified = access.read { journal.readVerified(access.target, record.id, access.admit) } ?: return false
         return durable.copy(protectedEvidence = null) == record &&
-            access.read { journal.readVerified(access.target, record.id, access.admit) } == result &&
+            verified == result && verified.event.sameProjectionAs(result.event) &&
             access.read { store.transaction(access.target) { checkpoint?.format } } == record.preparation.intent.format &&
             remote.format == record.preparation.intent.format
     }
@@ -170,12 +171,14 @@ internal class ImportCoordinatorPersonalOwner(
         val intent = result.record.preparation.intent
         val event = result.event.eventId
         val existing = access.read { store.personalUpdateAcknowledgement(target, event, attempt) }
-        if (existing != null && !existing.receipt.matches(result)) return false
+        if (existing != null && (!existing.receipt.matches(result) ||
+                !existing.receipt.projection.change.sameProjectionAs(result.event))) return false
         if (existing?.state == PersonalUpdateAcknowledgementState.RESTORED)
             return currentPersonalResult(result, journal, access)
         val reservation = if (existing != null) PersonalUpdateAcknowledgementReservation(existing, false) else {
             val role = access.read { store.capturedHandoff(target, event) }
-            if (!editAccess.currentEditNativeSource(intent, role, access, personal = true) || !currentPersonalResult(result, journal, access)) return false
+            if (!editAccess.currentEditNativeSource(intent, role, access, personal = true, verifiedSeries = result) ||
+                !currentPersonalResult(result, journal, access)) return false
             access.read { store.preparePersonalUpdateAcknowledgement(result, role?.frame) } ?: return false
         }
         val retained = reservation.record
@@ -201,7 +204,8 @@ internal class ImportCoordinatorPersonalOwner(
                 (owner == intent || echoedOwner) &&
                     samePersonalPreparation(access.read { store.personalEditPreparation(target, event) }, result.record.preparation) &&
                     editAccess.currentEditAcknowledgementRole(intent, retained.receipt.handoff, access) &&
-                    role?.frame == retained.receipt.handoff && editAccess.currentEditNativeSource(intent, role, access, personal = true) &&
+                    role?.frame == retained.receipt.handoff &&
+                    editAccess.currentEditNativeSource(intent, role, access, personal = true, verifiedSeries = result) &&
                     currentPersonalResult(result, journal, access) &&
                     access.read { store.personalUpdateAcknowledgement(target, event, attempt) } == retained
             },

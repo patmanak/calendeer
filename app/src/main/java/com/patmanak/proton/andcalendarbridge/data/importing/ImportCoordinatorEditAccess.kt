@@ -26,13 +26,22 @@ internal class ImportCoordinatorEditAccess(
 ) {
     /** Current native contents only. The caller retains the observed role and typed SQL proof. */
     suspend fun currentEditNativeSource(intent: LocalEditIntent, role: CapturedCreateHandoffRecord?,
-        access: Access, personal: Boolean = false): Boolean {
+        access: Access, personal: Boolean = false, verifiedSeries: PersonalUpdateVerifiedResult? = null): Boolean {
         val target = access.target
         val event = intent.base.eventId
         val hold = access.read { capturedRawHold(target) }
         if (hold.scopeBlocked || (role == null && hold.holds(event))) return false
         val content = if (role == null) access.read {
-            if (personal && intent.seriesProfile != null) projection.captureOwnedSeriesEdit(target, intent.base)
+            if (personal && intent.seriesProfile != null) {
+                // Historical attempts preserve remote identity, not permission to adopt a native organizer label.
+                val projected = store.projectedBaseline(target, event)
+                if (projected == null || projected != intent.base) null else {
+                    val observed = projection.captureOwnedSeriesEdit(target, projected)
+                    if (observed == null && !projected.personalSeriesEditorEligible && verifiedSeries != null &&
+                        verifiedSeries.record.preparation.intent == intent) projection.observeVerifiedSeriesEdit(verifiedSeries)
+                    else observed
+                }
+            }
             else if (personal || SystemPersonalEditProfile.requiresExtendedSnapshot(intent)) projection.captureOwnedPersonalEdit(target, intent.base)
             else projection.captureOwnedSimpleEdit(target, intent.base)
         }?.content else {

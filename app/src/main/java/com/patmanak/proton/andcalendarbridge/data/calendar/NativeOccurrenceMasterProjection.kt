@@ -68,7 +68,7 @@ internal suspend fun AndroidCalendarProjection.projectTransferredMaster(frame: C
             }
             val update = eventValues(next, account).apply {
                 val allowed = setOf(Events.TITLE, Events.DESCRIPTION, Events.EVENT_LOCATION,
-                    Events.EVENT_COLOR_KEY, Events.EVENT_COLOR, Events.HAS_ALARM)
+                    Events.EVENT_COLOR_KEY, Events.EVENT_COLOR, Events.HAS_ALARM, Events.ORGANIZER, Events.IS_ORGANIZER)
                 keySet().toList().filterNot { it in allowed }.forEach(::remove)
                 put(Events.SYNC_DATA2, digest("revision-v1", next.revision.value))
                 displayColor(this, next.content.colorRgb, receiptMarker(receipt), marker)

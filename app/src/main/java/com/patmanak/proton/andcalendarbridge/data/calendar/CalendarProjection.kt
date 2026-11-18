@@ -31,6 +31,7 @@ import com.patmanak.proton.andcalendarbridge.sync.AppliedTitleUpdateAcknowledgem
 import com.patmanak.proton.andcalendarbridge.sync.TextUpdateAcknowledgementReceipt
 import com.patmanak.proton.andcalendarbridge.sync.AppliedTextUpdateAcknowledgement
 import com.patmanak.proton.andcalendarbridge.sync.PersonalUpdateAcknowledgementReceipt
+import com.patmanak.proton.andcalendarbridge.sync.PersonalUpdateVerifiedResult
 import com.patmanak.proton.andcalendarbridge.sync.AppliedPersonalUpdateAcknowledgement
 import com.patmanak.proton.andcalendarbridge.sync.TimeUpdateAcknowledgementReceipt
 import com.patmanak.proton.andcalendarbridge.sync.AppliedTimeUpdateAcknowledgement
@@ -140,6 +141,8 @@ interface CalendarProjection {
     suspend fun captureOwnedPersonalEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = null
     /** Explicit master-series observation only; no remote family proof, preparation or ACK. */
     suspend fun captureOwnedSeriesEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = null
+    /** Assertion-only recovery for an exact verified series edit bearing the old native editor's owner label. */
+    suspend fun observeVerifiedSeriesEdit(result: PersonalUpdateVerifiedResult): OwnedLocalEditSnapshot? = null
     /** Inactive first-occurrence observation only; no durable claim, preparation, upload or ACK. */
     suspend fun captureOwnedOccurrenceEdit(scope: CalendarScope, master: RemoteChange.Upsert,
         childRow: Long): OwnedOccurrenceEditSnapshot? = null

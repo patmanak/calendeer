@@ -84,7 +84,12 @@ private fun AndroidCalendarProjection.observeOccurrence(scope: CalendarScope, ma
         }
     }
     val placeholder = personalMetadata.knownLocalPlaceholder(child, account)
-    val time = readSimpleTime(child, placeholder, personalAllDayUtcAlias = true) ?: return null
+    // Until the transferred child's first projection, its native editor profile still belongs to the
+    // captured revision. The current parent's row and exact reminders are asserted separately below.
+    val capturedMaster = if (step?.frame != null && step.frame.lastProjection == null)
+        step.intent.occurrence?.master else null
+    val clientOwner = timedClientExceptionOwner(master, capturedMaster, parent, child, account.name)
+    val time = readSimpleTime(child, placeholder || clientOwner, personalAllDayUtcAlias = true) ?: return null
     val rawColor = child.getAsInteger(Events.EVENT_COLOR)
     if (rawColor != null && rawColor != 0 && rawColor.ushr(24) != 0xff) return null
     // Dirty children have no display history. An absent color can outlive a masked parent.
@@ -95,8 +100,8 @@ private fun AndroidCalendarProjection.observeOccurrence(scope: CalendarScope, ma
         child.getAsString(Events.DESCRIPTION).orEmpty(), child.getAsString(Events.EVENT_LOCATION).orEmpty(),
         colorRgb = childStyle.logicalColor(rawColor), details = EventDetails())
     val personalOwner = knownPersonalOwner(child, account, personal)
-    if (child[Events.ORGANIZER] != null && !personalOwner && !placeholder) return null
-    if (!personalOwner && !placeholder && OCCURRENCE_FLAGS.any { child.getAsInteger(it) != 0 }) return null
+    if (!personalOwner && !placeholder && !clientOwner &&
+        (child[Events.ORGANIZER] != null || OCCURRENCE_FLAGS.any { child.getAsInteger(it) != 0 })) return null
     if (listOf(parent, child).any { values -> values.getAsInteger(Events.AVAILABILITY) != Events.AVAILABILITY_BUSY ||
             values[Events.CUSTOM_APP_PACKAGE] != null || values[Events.CUSTOM_APP_URI] != null }) return null
     val parentAlerts = personalMetadata.captureReminders(account, parentId, master.content) ?: return null
@@ -204,6 +209,24 @@ internal suspend fun AndroidCalendarProjection.stampOccurrenceIdentity(intent: L
 
 private val OCCURRENCE_FLAGS = arrayOf(Events.HAS_ATTENDEE_DATA, Events.IS_ORGANIZER, Events.GUESTS_CAN_MODIFY,
     Events.GUESTS_CAN_INVITE_OTHERS, Events.GUESTS_CAN_SEE_GUESTS, Events.SELF_ATTENDEE_STATUS, Events.ACCESS_LEVEL)
+
+/** /e/OS leaves a timed exception's end zone unset and writes two guest defaults even without attendees.
+ * Only use its exact owner profile with the already matched parent. Row, reminder and participant assertions
+ * still cover both events in the same batch during capture and receipt recovery. */
+private fun timedClientExceptionOwner(master: RemoteChange.Upsert, capturedMaster: RemoteChange.Upsert?, parent: ContentValues, child: ContentValues,
+    accountName: String): Boolean = master.personalSeriesEditorEligible && master.content.time is EventTime.Timed &&
+    parent.getAsString(Events.ORGANIZER) == accountName && parent.getAsInteger(Events.IS_ORGANIZER) == 1 &&
+    (parent.getAsInteger(Events.HAS_ALARM) == 0 || (capturedMaster?.personalSeriesEditorEligible == true &&
+        capturedMaster.content.details?.reminders?.isEmpty() == true)) &&
+    child.getAsString(Events.ORGANIZER) == accountName &&
+    child.getAsString(Events.ORIGINAL_SYNC_ID) == parent.getAsString(Events._SYNC_ID) &&
+    child.getAsString(Events.EVENT_TIMEZONE) == parent.getAsString(Events.EVENT_TIMEZONE) &&
+    child[Events.EVENT_END_TIMEZONE] == null &&
+    listOf(Events.IS_ORGANIZER, Events.GUESTS_CAN_INVITE_OTHERS, Events.GUESTS_CAN_SEE_GUESTS)
+        .all { child.getAsInteger(it) == 1 } &&
+    listOf(Events.ALL_DAY, Events.HAS_ALARM, Events.HAS_ATTENDEE_DATA, Events.GUESTS_CAN_MODIFY,
+        Events.SELF_ATTENDEE_STATUS, Events.ACCESS_LEVEL).all { child.getAsInteger(it) == 0 }
+
 internal fun AndroidCalendarProjection.matchesOccurrenceParent(parent: ContentValues, parentId: Long, series: String,
     remote: String, master: RemoteChange.Upsert, account: android.accounts.Account): Boolean {
     if (parentId <= 0 || parent.getAsString(Events._SYNC_ID) != series ||
@@ -218,6 +241,13 @@ internal fun AndroidCalendarProjection.matchesOccurrenceParent(parent: ContentVa
     if (!style.accepts(master.content.colorRgb, parent.getAsInteger(Events.EVENT_COLOR)) ||
         style.logicalColor(parent.getAsInteger(Events.EVENT_COLOR)) != master.content.colorRgb) return false
     val expectedParent = eventValues(master, account)
+    // A settled legacy master can survive an upgrade with a captured child and an unfinished receipt.
+    // Accept its exact old pair for the observation; the assertion batch freezes the actual row.
+    if (parent[Events.ORGANIZER] == null && parent.getAsInteger(Events.IS_ORGANIZER) == 0 &&
+        expectedParent.getAsInteger(Events.IS_ORGANIZER) == 1) {
+        expectedParent.putNull(Events.ORGANIZER)
+        expectedParent.put(Events.IS_ORGANIZER, 0)
+    }
     if (expectedParent.keySet().any { it !in setOf(Events.SYNC_DATA3, Events.EVENT_COLOR, Events.EVENT_COLOR_KEY) &&
             parent.getAsString(it) != expectedParent.getAsString(it) }) return false
     return parent.getAsInteger(Events.AVAILABILITY) == Events.AVAILABILITY_BUSY &&

@@ -22,23 +22,29 @@ import org.junit.Test
 
 /** Actual reopened SQLite/coordinator; controlled native ports, no HTTP or system UI. */
 class PersonalAcknowledgementRecoveryCoordinatorDeviceTest {
-    private class Fixture(val simpleTitle: Boolean = false, val bare: Boolean = false) {
+    private class Fixture(val simpleTitle: Boolean, val bare: Boolean, val series: Boolean, val readbackEligible: Boolean,
+        val legacyLabeledMaster: Boolean, val reserveBeforeReopen: Boolean) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         private val token = UUID.randomUUID().toString()
         private val name = "personal-ack-recovery-$token.db"
         private val journalName = "personal-ack-recovery-journal-$token.db"
         val scope = CalendarScope(AccountId("personal-ack-$token"), CalendarId("fixture"), 0)
-        val format = AdapterFormat("synthetic-personal-ack", 2)
+        val format = AdapterFormat("synthetic-personal-ack", if (series) 3 else 2)
         val base = RemoteChange.Upsert(EventId("event"), Revision("base"), EventContent("Before",
             EventTime.Timed(Instant.parse("2030-05-01T09:00:00Z"), Instant.parse("2030-05-01T10:00:00Z"), ZoneOffset.UTC),
-            details = EventDetails()))
-        val intent = LocalEditIntent(MutationId("local"), scope, format, base, if (simpleTitle) base.content.copy(title = "After") else
-            base.content.copy(title = "After", description = "Changed", time = EventTime.AllDay(LocalDate.of(2030, 5, 2), LocalDate.of(2030, 5, 5))))
-        val preparation = PersonalEditPreparation(intent, Instant.parse("2030-05-01T00:00:00Z"), format, "synthetic-personal-capsule")
+            details = EventDetails(), recurrence = if (series) EventRecurrence("fixture-series", "FREQ=DAILY;COUNT=3") else null),
+            personalSeriesEditorEligible = series && !legacyLabeledMaster)
+        val replacement = if (simpleTitle || series) base.content.copy(title = "After") else base.content.copy(title = "After",
+            description = "Changed", time = EventTime.AllDay(LocalDate.of(2030, 5, 2), LocalDate.of(2030, 5, 5)))
+        val intent = LocalEditIntent(MutationId("local"), scope, format, base, replacement,
+            seriesProfile = if (series) SeriesEditProfile.of(base.content, replacement) else null)
+        private val timestamp = Instant.parse("2030-05-01T00:00:00Z")
+        val preparation = if (series) PersonalEditPreparation.forSeries(intent, timestamp, format, "synthetic-personal-capsule")
+            else PersonalEditPreparation(intent, timestamp, format, "synthetic-personal-capsule")
         val prepared = PersonalUpdateAttemptRecord(MutationId("attempt"), preparation, format, "synthetic-personal-wire")
         val unknown = prepared.copy(state = PersonalUpdateAttemptState.OUTCOME_UNKNOWN)
         val result = PersonalUpdateVerifiedResult.of(unknown, PersonalUpdateSubmissionObservation.Verified(unknown,
-            base.copy(revision = Revision("verified"), content = intent.content)))
+            base.copy(revision = Revision("verified"), content = intent.content, personalSeriesEditorEligible = readbackEligible)))
         var store = ImportStore(context, name)
         val shared = TitleUpdateAttemptStore(context, journalName)
         val journal = shared.personalJournal
@@ -54,6 +60,8 @@ class PersonalAcknowledgementRecoveryCoordinatorDeviceTest {
         var resumeCalls = 0
         var inspectCalls = 0
         var nativeWrites = 0
+        var appliedEditorEvidence = false
+        var verifiedSeriesReads = 0
         val networkSchedules = AtomicInteger()
         val jobs = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val projection = object : CalendarProjection {
@@ -73,8 +81,20 @@ class PersonalAcknowledgementRecoveryCoordinatorDeviceTest {
                 check(admitOperation()); legacyReads++
                 return if (legacySourceAllowed) OwnedLocalEditSnapshot(7, 51, nativeContent) else null
             }
-            override suspend fun acknowledgePersonalUpdate(receipt: PersonalUpdateAcknowledgementReceipt): AppliedPersonalUpdateAcknowledgement? =
-                error("The reopened receipt must not use the fresh-only path")
+            override suspend fun captureOwnedSeriesEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? {
+                check(admitOperation())
+                return if (base == this@Fixture.base && base.personalSeriesEditorEligible)
+                    OwnedLocalEditSnapshot(7, 51, nativeContent) else null
+            }
+            override suspend fun observeVerifiedSeriesEdit(result: PersonalUpdateVerifiedResult): OwnedLocalEditSnapshot? {
+                check(admitOperation()); verifiedSeriesReads++
+                return if (legacyLabeledMaster && result == this@Fixture.result && nativeContent == intent.content)
+                    OwnedLocalEditSnapshot(7, 51, nativeContent) else null
+            }
+            override suspend fun acknowledgePersonalUpdate(receipt: PersonalUpdateAcknowledgementReceipt): AppliedPersonalUpdateAcknowledgement? {
+                check(!reserveBeforeReopen && admitOperation())
+                return resumePersonalUpdateAcknowledgement(receipt)
+            }
             override suspend fun inspectPersonalUpdateAcknowledgement(receipt: PersonalUpdateAcknowledgementReceipt): AppliedPersonalUpdateAcknowledgement? {
                 check(admitOperation()); inspectCalls++
                 return if (applied) AppliedPersonalUpdateAcknowledgement(receipt) else null
@@ -82,7 +102,7 @@ class PersonalAcknowledgementRecoveryCoordinatorDeviceTest {
             override suspend fun resumePersonalUpdateAcknowledgement(receipt: PersonalUpdateAcknowledgementReceipt): AppliedPersonalUpdateAcknowledgement? {
                 check(admitOperation()); resumeCalls++
                 if (!applied && nativeContent != intent.content) return null
-                if (!applied) { applied = true; nativeWrites++ }
+                if (!applied) { applied = true; nativeWrites++; appliedEditorEvidence = receipt.projection.change.personalSeriesEditorEligible }
                 return AppliedPersonalUpdateAcknowledgement(receipt)
             }
         }
@@ -105,13 +125,15 @@ class PersonalAcknowledgementRecoveryCoordinatorDeviceTest {
             store.setEnabled(scope, true)
             store.transaction(scope) { checkpoint = PageCheckpoint(scope, format); putRemote(base); putProjection(ProjectionIntent(scope, base)) }
             assertEquals(1, store.acknowledge(ProjectionIntent(scope, base)))
-            assertEquals(intent, store.captureLocalEdit(intent))
+            assertEquals(intent, if (series) store.captureSeriesEdit(intent) else store.captureLocalEdit(intent))
             if (!bare) {
                 assertEquals(PersonalPreparationAdmission.STORED, store.retainCurrentPersonalPreparation(preparation))
                 assertTrue(journal.remember(prepared) { true }); assertTrue(journal.claim(prepared) { true })
                 assertTrue(journal.retainVerified(result) { true })
-                reservation = checkNotNull(store.preparePersonalUpdateAcknowledgement(result))
-                assertTrue(reservation.fresh)
+                if (reserveBeforeReopen) {
+                    reservation = checkNotNull(store.preparePersonalUpdateAcknowledgement(result))
+                    assertTrue(reservation.fresh)
+                }
             }
             store.close(); store = ImportStore(context, name)
             coordinator = ImportCoordinator(context, store, remote, projection, jobs, scheduler,
@@ -131,11 +153,62 @@ class PersonalAcknowledgementRecoveryCoordinatorDeviceTest {
             store.close(); shared.close(); context.deleteDatabase(name); context.deleteDatabase(journalName)
         }
     }
-    private fun fixture(simpleTitle: Boolean = false, bare: Boolean = false, block: suspend Fixture.() -> Unit) = runBlocking {
+    private fun fixture(simpleTitle: Boolean = false, bare: Boolean = false, series: Boolean = false,
+        readbackEligible: Boolean = series, legacyLabeledMaster: Boolean = false, reserveBeforeReopen: Boolean = true,
+        block: suspend Fixture.() -> Unit) = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("providerFixture") == "true")
-        val fixture = Fixture(simpleTitle, bare)
+        val fixture = Fixture(simpleTitle, bare, series, readbackEligible, legacyLabeledMaster, reserveBeforeReopen)
         try { fixture.seed(); fixture.block() } finally { fixture.close() }
     }
+
+    @Test fun reopenedSeriesAckRechecksProjectedBaseAndRestoresTheVerifiedReadbackEvidence() = fixture(series = true) {
+        val retained = checkNotNull(journal.readVerified(scope, prepared.id) { true })
+        assertFalse(retained.record.preparation.intent.base.personalSeriesEditorEligible)
+        assertTrue(coordinator.personalOwners.acknowledge(retained, journal, coordinator.systemPersonalProofAdmission(scope)))
+        assertTrue(appliedEditorEvidence); assertEquals(1, nativeWrites)
+        store.admitTransaction = { true }
+        assertTrue(store.projectedBaseline(scope, base.eventId)!!.personalSeriesEditorEligible)
+        assertNull(store.localEdit(scope, base.eventId))
+    }
+
+    @Test fun pausedSeriesReadbackSupersedesBothEditorProfilesOfItsOldRevision() = fixture(series = true) {
+        val oldObservation = base.copy(personalSeriesEditorEligible = false)
+        store.admitTransaction = { it == scope }
+        store.transaction(scope) { putRemote(oldObservation) }
+        assertTrue(recover())
+        assertNull(inspectOwner())
+        store.admitTransaction = { it == scope }
+        assertEquals(Revision("verified"), store.stabilizedProjection(scope, base.eventId)?.revision)
+        assertEquals(Revision("verified"), store.projectedBaseline(scope, base.eventId)?.revision)
+        assertTrue(store.pending(scope).isEmpty())
+    }
+
+    @Test fun verifiedLegacySeriesWithNativeOwnerLabelCanFinishBeforeOrAfterReceiptReservation() {
+        for (reserved in listOf(false, true)) fixture(series = true, readbackEligible = false,
+            legacyLabeledMaster = true, reserveBeforeReopen = reserved) {
+            store.admitTransaction = { true }
+            assertFalse(store.projectedBaseline(scope, base.eventId)!!.personalSeriesEditorEligible)
+            val historical = checkNotNull(journal.readVerified(scope, prepared.id) { true })
+            nativeContent = intent.content.copy(title = "Newer local edit")
+            assertFalse(coordinator.personalOwners.acknowledge(historical, journal, coordinator.systemPersonalProofAdmission(scope)))
+            assertEquals(0, nativeWrites)
+            nativeContent = intent.content
+            assertTrue(coordinator.personalOwners.acknowledge(historical, journal, coordinator.systemPersonalProofAdmission(scope)))
+            assertTrue(verifiedSeriesReads >= 2); assertEquals(1, nativeWrites); assertFalse(appliedEditorEvidence)
+            assertNull(inspectOwner())
+        }
+    }
+
+    @Test fun historicalSeriesOwnerCannotSupplyEditorEvidenceMissingFromTheVerifiedReadback() =
+        fixture(series = true, readbackEligible = false) {
+            val retained = checkNotNull(journal.readVerified(scope, prepared.id) { true })
+            val claimed = PersonalUpdateVerifiedResult.of(retained.record, PersonalUpdateSubmissionObservation.Verified(
+                retained.record, retained.event.copy(personalSeriesEditorEligible = true)))
+            assertFalse(coordinator.personalOwners.acknowledge(claimed, journal, coordinator.systemPersonalProofAdmission(scope)))
+            assertEquals(0, nativeWrites)
+            assertTrue(coordinator.personalOwners.acknowledge(retained, journal, coordinator.systemPersonalProofAdmission(scope)))
+            assertFalse(appliedEditorEvidence); assertEquals(1, nativeWrites)
+        }
 
     @Test fun bareSourceRefusalIsPersistentButNeverUsesLegacyOrChangesTheCapturedVariant() = fixture(simpleTitle = true, bare = true) {
         personalSourceAllowed = false; legacySourceAllowed = true

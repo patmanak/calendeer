@@ -35,7 +35,9 @@ import com.patmanak.proton.andcalendarbridge.data.calendar.AndroidCalendarProjec
 
 internal fun AndroidCalendarProjection.captureSimpleSnapshot(scope: CalendarScope, base: RemoteChange.Upsert, deleted: Boolean,
     acknowledgement: NativeEditAcknowledgement? = null, deleteAcknowledgement: DeleteAcknowledgementReceipt? = null,
-    checkDeleteActive: () -> Unit = {}, personal: Boolean = false, series: Boolean = false): OwnedLocalEditSnapshot? {
+    checkDeleteActive: () -> Unit = {}, personal: Boolean = false, series: Boolean = false,
+    verifiedSeriesContent: EventContent? = null): OwnedLocalEditSnapshot? {
+    require(verifiedSeriesContent == null || (series && acknowledgement == null))
     require(acknowledgement == null || deleteAcknowledgement == null)
     require(!series || (personal && !deleted && deleteAcknowledgement == null))
     require(acknowledgement == null || acknowledgement.series == series)
@@ -89,8 +91,12 @@ internal fun AndroidCalendarProjection.captureSimpleSnapshot(scope: CalendarScop
         Events.ORGANIZER, Events.EVENT_COLOR_KEY, Events.CUSTOM_APP_PACKAGE, Events.CUSTOM_APP_URI)
     val colorKeyChecks = nativeEventColorKeyAssertions(resolver, account, values,
         ::syncUri, ::requirePermissions, ::fail) ?: return null
-    val personalOwner = if (personal) knownPersonalOwner(values, account, personalBase)
+    // An already verified historical series receipt can finish against the exact local profile
+    // its original reader admitted, including a label supplied by the native editor.
+    val personalOwner = if (personal) (!series || acknowledgement != null || verifiedSeriesContent != null || base.qualifiedSeriesEditor()) &&
+        knownPersonalOwner(values, account, personalBase)
         else simplePersonalOwner(values, account, base.content)
+    if (verifiedSeriesContent != null && !personalOwner) return null
     val seriesSnapshot = if (series) nativeCreateSeriesSnapshot(values, false) { logical, _ ->
         readSimpleTime(logical, personalAllDayUtcAlias = true)
     } ?: return null else null
@@ -128,6 +134,7 @@ internal fun AndroidCalendarProjection.captureSimpleSnapshot(scope: CalendarScop
     }
     if (!deleted && content == base.content) return null
     if (acknowledgement != null && content != acknowledgement.intent.content) return null
+    if (verifiedSeriesContent != null && content != verifiedSeriesContent) return null
     if (deleteAcknowledgement != null && content != deleteAcknowledgement.intent.content) return null
     // Capture stays assertion-only. ACK asserts the complete raw edit; its typed recipe
     // adds metadata and, for text/time receipts, verified CRLF/LF differences.
@@ -167,9 +174,15 @@ internal fun AndroidCalendarProjection.captureSimpleSnapshot(scope: CalendarScop
         expected += 0
     }
     if (acknowledgement != null) {
+        val verified = acknowledgement.projection.change
+        val update = acknowledgement.values(receiptMarker(acknowledgement.projection))
+        if (series) {
+            val owner = verified.qualifiedSeriesEditor()
+            update.put(Events.ORGANIZER, account.name.takeIf { owner })
+            update.put(Events.IS_ORGANIZER, if (owner) 1 else 0)
+        }
         checks += ContentProviderOperation.newUpdate(uri).withSelection(identity.sql, identity.args)
-            .withValues(displayColor(acknowledgement.values(receiptMarker(acknowledgement.projection)),
-                acknowledgement.projection.change.content.colorRgb, receiptMarker(acknowledgement.projection),
+            .withValues(displayColor(update, verified.content.colorRgb, receiptMarker(acknowledgement.projection),
                 values.getAsString(Events.SYNC_DATA3)))
             .withExpectedCount(1).build()
         expected += 1

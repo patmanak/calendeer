@@ -310,8 +310,8 @@ class OccurrenceCaptureDeviceTest {
             CreateSubmissionObservation.Unknown
     }
 
-    internal class Fixture(val context: Context, allDay: Boolean) {
-        val native = OccurrenceEditProviderDeviceTest.Fixture(context, allDay)
+    internal class Fixture(val context: Context, allDay: Boolean, clientException: Boolean = false) {
+        val native = OccurrenceEditProviderDeviceTest.Fixture(context, allDay, clientException = clientException)
         val scope get() = native.scope
         private val token = UUID.randomUUID().toString()
         val name = "occurrence-capture-$token.db"
@@ -362,9 +362,9 @@ class OccurrenceCaptureDeviceTest {
             context.deleteDatabase("occurrence-dispatch-$token.db")
         }
     }
-    internal fun fixture(allDay: Boolean = false, block: suspend Fixture.() -> Unit) = runBlocking {
+    internal fun fixture(allDay: Boolean = false, clientException: Boolean = false, block: suspend Fixture.() -> Unit) = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("providerFixture") == "true")
-        val fixture = Fixture(ApplicationProvider.getApplicationContext(), allDay)
+        val fixture = Fixture(ApplicationProvider.getApplicationContext(), allDay, clientException)
         try { fixture.seed(); fixture.block() } finally { fixture.close() }
     }
 }

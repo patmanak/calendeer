@@ -175,6 +175,21 @@ request, evidence, proof and completion reuse their existing stores. Uncertain
 outcomes remain inspect-only after interruption or revocation; no resend or
 format upgrade is inferred. Display-only RDATE materialization is never uploaded.
 
+On an editable calendar, clients can open an imported finite DAILY master using
+the local account's opaque organizer label. Projection sets that label and
+`IS_ORGANIZER=1` only when the import carries explicit editor eligibility and
+the master satisfies the personal series profile, including known empty
+participants. Guest flags stay zero. Remote invitation organizers keep their
+own identity. Detached events and unsupported rules do not receive the label.
+The contract for preparing and sending an edit still requires fresh checks.
+
+Older projections have a null organizer and a zero organizer flag. A clean
+master gains the local label on its next eligible projection. Capture and
+receipt recovery recognize the exact legacy pair, preserving a pending edit
+or stamped child across the upgrade. Historical receipt inspection does not
+rewrite the row. An unqualified incoming projection clears a previous local
+label when it applies.
+
 E3 uses real Provider/SQLite/native cryptography and production adapters with a
 controlled service boundary, including timed/all-day edits, DST Instances, lost
 transport/native replies and newer phone edits. A live signed GET qualifies the

@@ -2,6 +2,7 @@
 package com.patmanak.proton.andcalendarbridge
 
 import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Reminders
 import com.patmanak.proton.andcalendarbridge.data.calendar.*
 import com.patmanak.proton.andcalendarbridge.data.importing.*
 import com.patmanak.proton.andcalendarbridge.data.outgoing.LocalCreateStore
@@ -34,6 +35,52 @@ class OccurrenceBindingDeviceTest {
         owner.submitLocalCreate(scope, localId, id, port.attempt, port)
         assertEquals(CreateAttemptState.OUTCOME_UNKNOWN, attempts.read(scope, port.attempt)?.state)
     }
+
+    @Test fun timedClientExceptionRetainsItsNativeProfileAcrossStampAckAndHandoff() =
+        OccurrenceCaptureDeviceTest().fixture(clientException = true) {
+            val parentBefore = native.rows().getValue(native.parent)
+            val port = Port()
+            unknown(port)
+            val owner = coordinator(port)
+            assertEquals(CapturedCreateBindingResult.RETAINED, owner.bindLocalCreateObservation(scope, localId, id, port.attempt, port))
+            assertEquals(CapturedCreateAttachmentResult.ATTACHED, owner.attachLocalCreateBinding(scope, localId, id, port.attempt))
+            assertEquals(CapturedCreateBaselineResult.RETAINED, owner.retainLocalCreateBaseline(scope, localId, id, port.attempt))
+            assertEquals(CapturedCreateAcknowledgementResult.ACKNOWLEDGED, owner.acknowledgeLocalCreate(scope, localId, id, port.attempt))
+            repeat(2) { assertEquals(CapturedCreateHandoffResult.HANDED_OFF, owner.handoffLocalCreate(scope, localId, id, port.attempt)) }
+            val after = native.rows()
+            assertEquals(parentBefore, after.getValue(native.parent))
+            val child = after.getValue(native.child)
+            assertEquals("0", child[Events.DIRTY]); assertNull(child[Events.EVENT_END_TIMEZONE])
+            assertEquals("0", child[Events.HAS_ATTENDEE_DATA]); assertEquals("1", child[Events.GUESTS_CAN_INVITE_OTHERS])
+            store.admitTransaction = { it == scope }
+            native.projection.admitOperation = { true }
+            val receiving = ImportCoordinatorProjection(store, reader, projection, attempts, { 0L }, { 0L },
+                { true }, { true }, { _, account -> account == scope.account }, owner::releasedProjectionSource, owner::releasedMasterSource)
+            suspend fun project(change: RemoteChange.Upsert) {
+                val pending = ProjectionIntent(scope, change)
+                store.transaction(scope) { putRemote(change); putProjection(pending) }
+                receiving.projectPending(pending, 0L)
+                assertEquals(change, store.projectedBaseline(scope, change.eventId))
+            }
+            val master = native.base.copy(revision = Revision("master-reminder"), content = native.base.content.copy(
+                details = EventDetails(listOf(EventReminder(10)))), personalSeriesEditorEligible = true)
+            project(master)
+            assertEquals("1", native.rows().getValue(native.parent)[Events.HAS_ALARM])
+            assertEquals(child, native.rows().getValue(native.child))
+            val frame = checkNotNull(store.capturedHandoff(scope, port.remoteId)).frame
+            assertEquals(master, frame.occurrenceMaster)
+            fun masterOffset(minutes: Int) = assertEquals(1, context.contentResolver.update(native.uri(Reminders.CONTENT_URI),
+                android.content.ContentValues().apply { put(Reminders.MINUTES, minutes) },
+                "${Reminders.EVENT_ID}=?", arrayOf(native.parent.toString())))
+            masterOffset(15)
+            assertNull(native.projection.inspectCapturedHandoffBase(frame))
+            masterOffset(10)
+            val next = frame.base.copy(revision = Revision("child-after-parent-reminder"), content = frame.base.content.copy(
+                title = "Remote child after master reminder"))
+            project(next)
+            assertEquals(next.content.title, native.rows().getValue(native.child)[Events.TITLE])
+            assertEquals(1, port.sends)
+        }
 
     @Test fun bindingSurvivesReopenAndNeverReleasesTheParentOrWritesTheDirtyChild() = OccurrenceCaptureDeviceTest().fixture {
         val port = Port()
@@ -133,7 +180,20 @@ class OccurrenceBindingDeviceTest {
         assertNotNull(native.projection.projectOccurrenceMaster(initial, prepared, inspect = false))
         // Simulate loss of the response after the Provider committed its parent-only batch.
         assertEquals(native.base, store.projectedBaseline(scope, master.eventId))
-        receiving.projectPending(masterPending, 0L)
+        val enabled = master.copy(personalSeriesEditorEligible = true)
+        val enabledPending = queue(enabled)
+        receiving.projectPending(enabledPending, 0L)
+        assertFalse(checkNotNull(store.projectedBaseline(scope, master.eventId)).personalSeriesEditorEligible)
+        assertTrue((receiving.runnableProjections(scope).single().change as RemoteChange.Upsert).personalSeriesEditorEligible)
+        receiving.projectPending(enabledPending, 0L)
+        assertTrue(checkNotNull(store.projectedBaseline(scope, master.eventId)).personalSeriesEditorEligible)
+        assertEquals("1", native.rows().getValue(native.parent)[Events.IS_ORGANIZER])
+        // Lose the process after SQL preparation only. The missing nonce cannot authorize the obsolete profile.
+        val neverWritten = store.prepareProjection(queue(enabled), initial.format)
+        receiving.projectPending(queue(master), 0L)
+        assertNull(native.projection.inspectProjectionReceipt(neverWritten))
+        assertFalse(checkNotNull(store.projectedBaseline(scope, master.eventId)).personalSeriesEditorEligible)
+        assertEquals("0", native.rows().getValue(native.parent)[Events.IS_ORGANIZER])
         assertEquals(child, native.rows().getValue(native.child))
         assertEquals(master, store.projectedBaseline(scope, master.eventId))
         val frame = checkNotNull(store.capturedHandoff(scope, port.remoteId)).frame

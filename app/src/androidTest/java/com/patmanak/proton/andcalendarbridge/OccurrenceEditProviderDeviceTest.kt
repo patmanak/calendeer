@@ -24,6 +24,79 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OccurrenceEditProviderDeviceTest {
+    @Test fun timedClientExceptionWithGuestDefaultsAndAbsentEndZoneRequiresTheAttestedParent() =
+        fixture(clientException = true) {
+            val before = rows()
+            assertNull(before.getValue(child)[Events.EVENT_END_TIMEZONE])
+            val snapshot = checkNotNull(projection.captureOwnedOccurrenceEdit(scope, base, child))
+            assertEquals(original, snapshot.candidate.original)
+            assertEquals(emptyList<EventReminder>(), snapshot.candidate.content.details!!.reminders)
+            assertNull(projection.captureOwnedOccurrenceEdit(scope, base.copy(personalSeriesEditorEligible = false), child))
+            assertEquals(before, rows())
+            assertEquals(1, context.contentResolver.update(uri(Events.CONTENT_URI), ContentValues().apply {
+                putNull(Events.ORGANIZER); put(Events.IS_ORGANIZER, 0)
+            }, "${Events._ID}=?", arrayOf(parent.toString())))
+            assertNull(projection.captureOwnedOccurrenceEdit(scope, base, child))
+        }
+
+    @Test fun timedClientExceptionRejectsForeignOwnersChangedFlagsTimezonesAndParticipantRows() {
+        for (variant in 0..7) fixture(clientException = true) {
+            when (variant) {
+                0 -> change(child, Events.ORGANIZER, "foreign@example.invalid")
+                1 -> change(child, Events.GUESTS_CAN_MODIFY, 1)
+                2 -> change(child, Events.EVENT_TIMEZONE, "Europe/Paris")
+                3 -> change(child, Events.EVENT_END_TIMEZONE, "Europe/Paris")
+                4 -> change(child, Events.SYNC_DATA8, "unknown")
+                5 -> change(child, Events.IS_ORGANIZER, 0)
+                6 -> checkNotNull(context.contentResolver.insert(uri(CalendarContract.Attendees.CONTENT_URI), ContentValues().apply {
+                    put(CalendarContract.Attendees.EVENT_ID, child)
+                    put(CalendarContract.Attendees.ATTENDEE_EMAIL, "guest@example.invalid")
+                    put(CalendarContract.Attendees.ATTENDEE_STATUS, CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED)
+                }))
+                7 -> checkNotNull(context.contentResolver.insert(uri(CalendarContract.ExtendedProperties.CONTENT_URI), ContentValues().apply {
+                    put(CalendarContract.ExtendedProperties.EVENT_ID, child)
+                    put(CalendarContract.ExtendedProperties.NAME, "fixture")
+                    put(CalendarContract.ExtendedProperties.VALUE, "extra")
+                }))
+            }
+            val before = rows()
+            assertNull(projection.captureOwnedOccurrenceEdit(scope, base, child)); assertEquals(before, rows())
+        }
+    }
+
+    @Test fun freshTimedClientExceptionDoesNotInferOwnershipForAMasterWithReminders() = fixture(clientException = true) {
+        val master = base.copy(revision = Revision("parent-with-alert"), content = base.content.copy(
+            details = EventDetails(listOf(EventReminder(10)))), personalSeriesEditorEligible = true)
+        projection.apply(ProjectionIntent(scope, master))
+        assertEquals("1", rows().getValue(parent)[Events.HAS_ALARM])
+        val before = rows()
+        assertNull(projection.captureOwnedOccurrenceEdit(scope, master, child))
+        assertEquals(before, rows())
+    }
+
+    @Test fun occurrenceCaptureAcceptsExactLegacyAndAttestedMasterProfilesAndRejectsMixedOwnership() = fixture {
+        val attested = base.copy(personalSeriesEditorEligible = true)
+        val legacy = rows()
+        assertNull(legacy.getValue(parent)[Events.ORGANIZER])
+        assertEquals("0", legacy.getValue(parent)[Events.IS_ORGANIZER])
+        assertNotNull(projection.captureOwnedOccurrenceEdit(scope, attested, child))
+        assertEquals(legacy, rows())
+        fun owner(organizer: String?, flag: Int) {
+            assertEquals(1, context.contentResolver.update(uri(Events.CONTENT_URI), ContentValues().apply {
+                put(Events.ORGANIZER, organizer); put(Events.IS_ORGANIZER, flag)
+            }, "${Events._ID}=?", arrayOf(parent.toString())))
+        }
+        val label = projection.accountFor(scope.account).name
+        owner(label, 1)
+        assertNotNull(projection.captureOwnedOccurrenceEdit(scope, attested, child))
+        assertNull(projection.captureOwnedOccurrenceEdit(scope, base, child))
+        for ((value, flag) in listOf(label to 0, null to 1, "foreign@example.invalid" to 1)) {
+            owner(value, flag)
+            assertNull(projection.captureOwnedOccurrenceEdit(scope, attested, child))
+        }
+        assertEquals(legacy.getValue(child), rows().getValue(child))
+    }
+
     @Test fun firstMovedOccurrenceIsAnAssertionOnlyVersionedSnapshotBoundToTheExactOriginalSlot() {
         for (allDay in listOf(false, true)) fixture(allDay) {
             val before = rows()
@@ -115,7 +188,7 @@ class OccurrenceEditProviderDeviceTest {
         }
     }
 
-    internal class Fixture(val context: Context, val allDay: Boolean, masked: Boolean = false) {
+    internal class Fixture(val context: Context, val allDay: Boolean, masked: Boolean = false, val clientException: Boolean = false) {
         val scope = CalendarScope(AccountId("occurrence-${UUID.randomUUID()}"), CalendarId("fixture"), 0)
         var mode = if (masked) EventColorMode.CALENDAR else EventColorMode.EVENT
         val projection = AndroidCalendarProjection(context) { mode }
@@ -124,12 +197,13 @@ class OccurrenceEditProviderDeviceTest {
         val base = RemoteChange.Upsert(EventId("master"), Revision("v1"), EventContent("Master",
             if (allDay) EventTime.AllDay(LocalDate.of(2030, 4, 1), LocalDate.of(2030, 4, 2))
             else EventTime.Timed(start, start.plusSeconds(3600), ZoneOffset.UTC), details = EventDetails(),
-            colorRgb = 0x123456, recurrence = EventRecurrence("occurrence@calendeer.invalid", "FREQ=DAILY;COUNT=5")))
+            colorRgb = if (clientException) null else 0x123456,
+            recurrence = EventRecurrence("occurrence@calendeer.invalid", "FREQ=DAILY;COUNT=5")), personalSeriesEditorEligible = clientException)
         var calendar = -1L; var parent = -1L; var child = -1L
         suspend fun seed() {
             calendar = projection.ensureCalendar(scope, CalendarSummary(scope.calendar, "Synthetic occurrence capture"))
             projection.apply(ProjectionIntent(scope, base)); parent = rows().keys.single(); child = insertChild()
-            checkNotNull(context.contentResolver.insert(uri(Reminders.CONTENT_URI), ContentValues().apply {
+            if (!clientException) checkNotNull(context.contentResolver.insert(uri(Reminders.CONTENT_URI), ContentValues().apply {
                 put(Reminders.EVENT_ID, child); put(Reminders.MINUTES, 10); put(Reminders.METHOD, Reminders.METHOD_ALERT)
             }))
         }
@@ -138,11 +212,16 @@ class OccurrenceEditProviderDeviceTest {
             put(Events.ORIGINAL_INSTANCE_TIME, if (allDay) Instant.parse("2030-04-02T00:00:00Z").toEpochMilli() else start.plusSeconds(86400).toEpochMilli())
             put(Events.ORIGINAL_ALL_DAY, if (allDay) 1 else 0)
             put(Events.DTSTART, start.plusSeconds(2 * 86400).toEpochMilli()); put(Events.DTEND, start.plusSeconds(2 * 86400 + 7200).toEpochMilli())
-            put(Events.EVENT_TIMEZONE, "UTC"); put(Events.EVENT_END_TIMEZONE, "UTC")
+            if (clientException) {
+                val master = rows().getValue(parent)
+                put(Events.ORIGINAL_SYNC_ID, master.getValue(Events._SYNC_ID))
+                put(Events.EVENT_TIMEZONE, master.getValue(Events.EVENT_TIMEZONE)); putNull(Events.EVENT_END_TIMEZONE)
+            } else { put(Events.EVENT_TIMEZONE, "UTC"); put(Events.EVENT_END_TIMEZONE, "UTC") }
             put(Events.STATUS, Events.STATUS_CONFIRMED); put(Events.IS_ORGANIZER, 1)
             put(Events.ORGANIZER, projection.accountFor(scope.account).name)
-            put(Events.GUESTS_CAN_INVITE_OTHERS, 0); put(Events.GUESTS_CAN_SEE_GUESTS, 0)
-            if (mode == EventColorMode.EVENT) put(Events.EVENT_COLOR, 0xff345678.toInt())
+            put(Events.GUESTS_CAN_INVITE_OTHERS, if (clientException) 1 else 0)
+            put(Events.GUESTS_CAN_SEE_GUESTS, if (clientException) 1 else 0)
+            if (!clientException && mode == EventColorMode.EVENT) put(Events.EVENT_COLOR, 0xff345678.toInt())
             put(Events.DIRTY, 1)
         })))
         fun change(id: Long, column: String, value: Any) = assertEquals(1, context.contentResolver.update(uri(Events.CONTENT_URI),
@@ -207,9 +286,10 @@ class OccurrenceEditProviderDeviceTest {
             if (AccountManager.get(context).getAccountsByType(account.type).contains(account)) assertTrue(AccountManager.get(context).removeAccountExplicitly(account))
         }
     }
-    private fun fixture(allDay: Boolean = false, masked: Boolean = false, block: suspend Fixture.() -> Unit) = runBlocking {
+    private fun fixture(allDay: Boolean = false, masked: Boolean = false, clientException: Boolean = false,
+        block: suspend Fixture.() -> Unit) = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("providerFixture") == "true")
-        val fixture = Fixture(ApplicationProvider.getApplicationContext(), allDay, masked)
+        val fixture = Fixture(ApplicationProvider.getApplicationContext(), allDay, masked, clientException)
         check(fixture.projection.hasPermissions())
         try { fixture.seed(); fixture.block() } finally { fixture.close() }
     }

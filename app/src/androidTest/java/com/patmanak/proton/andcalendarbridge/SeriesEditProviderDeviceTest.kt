@@ -6,6 +6,7 @@ import android.content.*
 import android.database.Cursor
 import android.net.Uri
 import android.provider.CalendarContract
+import android.provider.CalendarContract.Attendees
 import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Reminders
 import androidx.test.core.app.ApplicationProvider
@@ -27,6 +28,80 @@ import org.junit.runner.RunWith
 /** Isolated native snapshots only, no client UI, account session or service access. */
 @RunWith(AndroidJUnit4::class)
 class SeriesEditProviderDeviceTest {
+    @Test fun importedFinitePersonalMasterExposesLocalEditorIdentityWithoutGuests() {
+        for (allDay in listOf(false, true)) fixture(allDay) {
+            assertEquals(projection.accountFor(scope.account).name, field(Events.ORGANIZER))
+            assertEquals("1", field(Events.IS_ORGANIZER))
+            for (flag in listOf(Events.HAS_ATTENDEE_DATA, Events.GUESTS_CAN_MODIFY,
+                Events.GUESTS_CAN_INVITE_OTHERS, Events.GUESTS_CAN_SEE_GUESTS)) assertEquals("0", field(flag))
+            assertEquals(0, context.contentResolver.query(uri(Attendees.CONTENT_URI), arrayOf(Attendees._ID),
+                "${Attendees.EVENT_ID}=?", arrayOf(row.toString()), null)!!.use { it.count })
+        }
+    }
+
+    @Test fun missingEvidenceUnknownParticipantsInvitationsAndUnsupportedRecurrencesDoNotGrantEditorAccess() = fixture {
+        val account = projection.accountFor(scope.account)
+        val recurrence = base.content.recurrence!!
+        val slot = RecurrencePoint.Timed(Instant.parse("2030-04-02T10:00:00Z"))
+        val person = EventPerson("organizer@example.invalid")
+        val attendee = EventAttendee(person, AttendanceRole.REQUIRED, AttendanceStatus.ACCEPTED)
+        val malformed = listOf(base.content.copy(details = null),
+            base.content.copy(details = EventDetails(organizer = person)),
+            base.content.copy(details = EventDetails(attendees = listOf(attendee))),
+            base.content.copy(recurrence = recurrence.copy(rule = "FREQ=WEEKLY;COUNT=5")),
+            base.content.copy(recurrence = recurrence.copy(excludedDates = listOf(slot))),
+            base.content.copy(recurrence = EventRecurrence(recurrence.uid, additionalDates = listOf(slot))),
+            base.content.copy(recurrence = EventRecurrence(recurrence.uid, original = slot)))
+        val excluded = listOf(base.copy(personalSeriesEditorEligible = false)) +
+            malformed.map { base.copy(content = it, personalSeriesEditorEligible = true) }
+        for (change in excluded) {
+            val native = projection.eventValues(change, account)
+            assertEquals(0, native.getAsInteger(Events.IS_ORGANIZER))
+            assertEquals(change.content.details?.organizer?.email, native.getAsString(Events.ORGANIZER))
+        }
+    }
+
+    @Test fun eligibleReprojectionUpgradesOnlyACleanLegacyMasterAndRevocationClearsTheLabel() = fixture {
+        val legacy = base.copy(personalSeriesEditorEligible = false)
+        mutate(ContentValues().apply { put(Events.DIRTY, 0) })
+        projection.apply(ProjectionIntent(scope, legacy))
+        assertNull(field(Events.ORGANIZER)); assertEquals("0", field(Events.IS_ORGANIZER))
+        mutate(ContentValues().apply { put(Events.DIRTY, 1); put(Events.TITLE, "Newer phone title") })
+        assertNotNull(projection.captureOwnedSeriesEdit(scope, legacy))
+        try { projection.apply(ProjectionIntent(scope, base)); fail("A dirty master must retain its title") }
+        catch (failure: CalendarProjectionException) { assertEquals(CalendarProjectionFailure.PROVIDER_REJECTED, failure.category) }
+        assertEquals("Newer phone title", field(Events.TITLE)); assertNull(field(Events.ORGANIZER))
+        mutate(ContentValues().apply { put(Events.DIRTY, 0); put(Events.TITLE, base.content.title) })
+        projection.apply(ProjectionIntent(scope, base))
+        assertEquals(projection.accountFor(scope.account).name, field(Events.ORGANIZER))
+        assertEquals("1", field(Events.IS_ORGANIZER)); assertEquals("0", field(Events.DIRTY))
+        mutate(ContentValues().apply { put(Events.DIRTY, 1); put(Events.TITLE, "Edited again") })
+        assertNull(projection.captureOwnedSeriesEdit(scope, legacy))
+        assertNotNull(projection.captureOwnedSeriesEdit(scope, base))
+        mutate(ContentValues().apply { put(Events.DIRTY, 0) })
+        projection.apply(ProjectionIntent(scope, legacy))
+        assertNull(field(Events.ORGANIZER)); assertEquals("0", field(Events.IS_ORGANIZER))
+    }
+
+    @Test fun historicalSeriesAcknowledgementCanFinishWithoutGrantingPermanentEditorAccess() = fixture {
+        mutate(ContentValues().apply { put(Events.TITLE, "Previously captured edit") })
+        val legacyBase = base.copy(personalSeriesEditorEligible = false)
+        val verified = verifiedResult(legacyBase)
+        assertNull(projection.captureOwnedSeriesEdit(scope, legacyBase))
+        val before = snapshot()
+        assertEquals(verified.record.preparation.intent.content, projection.observeVerifiedSeriesEdit(verified)?.content)
+        assertEquals(before, snapshot())
+        mutate(ContentValues().apply { put(Events.TITLE, "Later phone edit") })
+        assertNull(projection.observeVerifiedSeriesEdit(verified))
+        mutate(ContentValues().apply { put(Events.TITLE, "Previously captured edit") })
+        val receipt = PersonalUpdateAcknowledgementReceipt.of(verified, UUID.randomUUID().toString())
+        assertNotNull(projection.acknowledgePersonalUpdate(receipt))
+        assertNull(field(Events.ORGANIZER)); assertEquals("0", field(Events.IS_ORGANIZER))
+        mutate(ContentValues().apply { put(Events.DIRTY, 1); put(Events.TITLE, "Later phone edit") })
+        assertNotNull(projection.resumePersonalUpdateAcknowledgement(receipt))
+        assertEquals("1", field(Events.DIRTY)); assertEquals("Later phone edit", field(Events.TITLE))
+    }
+
     @Test fun seriesAcknowledgementRefusesNewerEditsDetachedChildrenAndRevocation() {
         for (variant in 0..4) fixture {
             mutate(ContentValues().apply { put(Events.TITLE, "Edited series"); put(Events.RRULE, "FREQ=DAILY;COUNT=8") })
@@ -51,6 +126,8 @@ class SeriesEditProviderDeviceTest {
             val duration = field(Events.DURATION); val syncId = field(Events._SYNC_ID)
             assertNotNull(projection.acknowledgePersonalUpdate(receipt))
             assertEquals("0", field(Events.DIRTY)); assertNull(field(Events.DTEND))
+            assertEquals(projection.accountFor(scope.account).name, field(Events.ORGANIZER))
+            assertEquals("1", field(Events.IS_ORGANIZER))
             assertEquals("FREQ=DAILY;COUNT=8", field(Events.RRULE)); assertEquals(duration, field(Events.DURATION))
             assertEquals(syncId, field(Events._SYNC_ID)); assertNotNull(projection.inspectPersonalUpdateAcknowledgement(receipt))
             mutate(ContentValues().apply { put(Events.TITLE, "Newer series edit"); put(Events.DIRTY, 1) })
@@ -206,7 +283,7 @@ class SeriesEditProviderDeviceTest {
             if (allDay) EventTime.AllDay(LocalDate.of(2030, 4, 1), LocalDate.of(2030, 4, 3))
             else EventTime.Timed(Instant.parse("2030-04-01T10:00:00Z"), Instant.parse("2030-04-01T11:00:00Z"), ZoneId.of("UTC")),
             colorRgb = 0x123456, recurrence = EventRecurrence("fixture@calendeer.invalid", "FREQ=DAILY;COUNT=5"),
-            details = EventDetails(listOf(EventReminder(10)))))
+            details = EventDetails(listOf(EventReminder(10)))), personalSeriesEditorEligible = true)
         var row = -1L
         var calendar = -1L
         suspend fun seed() {
@@ -235,17 +312,20 @@ class SeriesEditProviderDeviceTest {
                 put(Events.ORIGINAL_INSTANCE_TIME, Instant.parse("2030-04-02T10:00:00Z").toEpochMilli())
             })!!
         }
-        suspend fun acknowledgement(): PersonalUpdateAcknowledgementReceipt {
+        suspend fun acknowledgement() =
+            PersonalUpdateAcknowledgementReceipt.of(verifiedResult(base), UUID.randomUUID().toString())
+
+        suspend fun verifiedResult(retainedBase: RemoteChange.Upsert): PersonalUpdateVerifiedResult {
             val content = projection.captureOwnedSeriesEdit(scope, base)!!.content
-            val local = LocalEditIntent(MutationId("series-ack"), scope, AdapterFormat("native-series-fixture", 1), base, content,
-                seriesProfile = SeriesEditProfile.of(base.content, content))
+            val local = LocalEditIntent(MutationId("series-ack"), scope, AdapterFormat("native-series-fixture", 1), retainedBase, content,
+                seriesProfile = SeriesEditProfile.of(retainedBase.content, content))
             val prepared = PersonalEditPreparation.forSeries(local, Instant.parse("2030-04-01T12:00:00Z"),
                 AdapterFormat("series-fixture", 3), "protected-series")
             val work = PersonalUpdateAttemptRecord(MutationId("series-ack-request"), prepared, AdapterFormat("series-wire-fixture", 3),
                 "protected-wire", PersonalUpdateAttemptState.OUTCOME_UNKNOWN)
-            val actual = base.copy(revision = Revision("series-ack-verified"), content = content)
-            val proof = PersonalUpdateVerifiedResult.of(work, PersonalUpdateSubmissionObservation.Verified(work, actual))
-            return PersonalUpdateAcknowledgementReceipt.of(proof, UUID.randomUUID().toString())
+            val actual = RemoteChange.Upsert(retainedBase.eventId, Revision("series-ack-verified"), content,
+                personalSeriesEditorEligible = retainedBase.personalSeriesEditorEligible)
+            return PersonalUpdateVerifiedResult.of(work, PersonalUpdateSubmissionObservation.Verified(work, actual))
         }
         fun intercepted(allowWrite: Boolean = false, beforeBatch: () -> Unit): AndroidCalendarProjection {
             val real = context.contentResolver

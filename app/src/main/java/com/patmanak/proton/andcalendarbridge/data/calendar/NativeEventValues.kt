@@ -15,6 +15,7 @@ import com.patmanak.proton.andcalendarbridge.sync.EventContent
 import com.patmanak.proton.andcalendarbridge.sync.EventPerson
 import com.patmanak.proton.andcalendarbridge.sync.AttendanceRole
 import com.patmanak.proton.andcalendarbridge.sync.AttendanceStatus
+import com.patmanak.proton.andcalendarbridge.sync.SeriesEditProfile
 import java.time.ZoneOffset
 import java.time.Instant
 import java.time.Duration
@@ -22,6 +23,16 @@ import java.time.temporal.ChronoUnit
 import java.time.format.DateTimeFormatter
 
 
+
+/** Editor access on an imported master requires the adapter's evidence and the exact native series shape. */
+internal fun RemoteChange.Upsert.qualifiedSeriesEditor(): Boolean {
+    if (!personalSeriesEditorEligible || content.recurrence?.isMaster != true) return false
+    return try {
+        SeriesEditProfile.freezeMaster(content)
+        true
+    } catch (_: IllegalArgumentException) { false }
+      catch (_: java.nio.charset.CharacterCodingException) { false }
+}
 
 internal fun AndroidCalendarProjection.eventValues(change: RemoteChange.Upsert, account: Account): ContentValues = ContentValues().apply {
     put(Events.TITLE, change.content.title)
@@ -38,7 +49,7 @@ internal fun AndroidCalendarProjection.eventValues(change: RemoteChange.Upsert, 
     val details = change.content.details
     put(Events.HAS_ATTENDEE_DATA, if (details?.organizer != null || !details?.attendees.isNullOrEmpty()) 1 else 0)
     val organizer = details?.organizer
-    val personalOwner = knownPersonalEvent(change.content)
+    val personalOwner = knownPersonalEvent(change.content) || change.qualifiedSeriesEditor()
     when {
         organizer != null -> put(Events.ORGANIZER, organizer.email)
         personalOwner -> put(Events.ORGANIZER, account.name)
