@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.patmanak.proton.andcalendarbridge.protonauth
 
+import com.patmanak.proton.andcalendarbridge.protonauth.ProtonEventLines.Block
+import com.patmanak.proton.andcalendarbridge.protonauth.ProtonEventLines.blocks
+import com.patmanak.proton.andcalendarbridge.protonauth.ProtonEventLines.property
+import com.patmanak.proton.andcalendarbridge.protonauth.ProtonOccurrenceInviteFields.occurrenceBounds
 import biweekly.Biweekly
 import biweekly.ICalendar
 import biweekly.ICalVersion
@@ -42,23 +46,8 @@ internal class ProtonTimePatchException : IllegalStateException("Shared time pat
  * Framing, identity and selected text checks do not certify other properties as safe to upload.
  */
 internal object ProtonSharedTextPatcher {
-    /** Plain-text subset of Web's invite-data comparison; rich-title transformations stay held. */
-    fun isPersonalSingleOccurrence(candidate: OccurrenceEditCandidate): Boolean {
-        val before = candidate.originalContent
-        val after = candidate.content
-        fun plain(value: String) = value.replace("\r\n", "\n")
-        val oldTitle = plain(before.title); val newTitle = plain(after.title)
-        if (oldTitle != newTitle && listOf(oldTitle, newTitle).any { title -> title.any { it in "<>&" } })
-            throw ProtonPersonalPatchException()
-        fun trim(value: String) = value.trim { it in '\u0009'..'\u000d' || it in '\u2000'..'\u200a' ||
-            it in " \u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" }
-        return trim(oldTitle) == trim(newTitle) && occurrenceBounds(before.time) == occurrenceBounds(after.time)
-    }
-
-    private fun occurrenceBounds(time: EventTime): Pair<Instant, Instant> = when (time) {
-        is EventTime.AllDay -> time.start.atStartOfDay(ZoneOffset.UTC).toInstant() to time.endExclusive.atStartOfDay(ZoneOffset.UTC).toInstant()
-        is EventTime.Timed -> time.start to time.end
-    }
+    fun isPersonalSingleOccurrence(candidate: OccurrenceEditCandidate): Boolean =
+        ProtonOccurrenceInviteFields.personalOnly(candidate.originalContent, candidate.content)
 
     fun patchOccurrenceAt(original: ProtonEventTextParts, candidate: OccurrenceEditCandidate,
         timestamp: Instant): ProtonEventTextParts {
@@ -561,9 +550,6 @@ internal object ProtonSharedTextPatcher {
         return generated.substring(block.start, block.end)
     }
 
-    private data class Block(val start: Int, val end: Int, val logical: String, val folded: Boolean = false) {
-        override fun toString() = "Block(REDACTED)"
-    }
     private data class Edit(val start: Int, val end: Int, val replacement: String) {
         override fun toString() = "Edit(REDACTED)"
     }
@@ -621,61 +607,6 @@ internal object ProtonSharedTextPatcher {
             result = result.substring(0, block.start) + header + ":" + stamp + "\r\n" + result.substring(block.end)
         }
         return result
-    }
-
-    /** Offsets and framing only: opaque values and components are never mapped or rewritten. */
-    private fun blocks(text: String): List<Block> {
-        require(!text.startsWith('\uFEFF'))
-        val result = mutableListOf<Block>()
-        var offset = 0
-        var lines = 0
-        var start = 0
-        var blockEnd = 0
-        var folded = false
-        val logical = StringBuilder()
-        fun flush() {
-            if (logical.isNotEmpty()) result += Block(start, blockEnd, logical.toString(), folded)
-        }
-        while (offset < text.length) {
-            require(++lines <= MAX_LINES)
-            val delimiter = text.indexOf("\r\n", offset)
-            val end = if (delimiter < 0) text.length else delimiter
-            require(end >= offset)
-            val line = text.substring(offset, end)
-            // Proton Web's wrapper omits only this final delimiter. Never normalize signed bytes.
-            if (delimiter < 0) require(line.equals("END:VCALENDAR", ignoreCase = true))
-            require(line.isNotEmpty() && line.none { it.isISOControl() && it != '\t' })
-            if (line.first() == ' ' || line.first() == '\t') {
-                require(logical.isNotEmpty())
-                logical.append(line.substring(1))
-                folded = true
-            } else {
-                flush()
-                logical.setLength(0)
-                logical.append(line)
-                start = offset
-                folded = false
-            }
-            blockEnd = if (delimiter < 0) end else end + 2
-            offset = blockEnd
-        }
-        flush()
-        return result
-    }
-
-    /** Locate the first value delimiter outside quoted parameters, keeping their bytes opaque. */
-    private fun property(line: String): Pair<String, String> {
-        var quoted = false
-        var delimiter = -1
-        for (index in line.indices) {
-            if (line[index] == '"') quoted = !quoted
-            if (line[index] == ':' && !quoted) { delimiter = index; break }
-        }
-        require(delimiter > 0)
-        val header = line.substring(0, delimiter)
-        val name = header.substringBefore(';')
-        require(name.matches(Regex("[A-Za-z0-9-]+")))
-        return name.uppercase(Locale.ROOT) to header
     }
 
     private fun inspect(text: String, hasTitle: Boolean, selected: Set<ProtonSharedTextProperty>): Inspected {
@@ -764,7 +695,6 @@ internal object ProtonSharedTextPatcher {
     private fun budget(clear: String, secret: String) = require(bytes(clear).toLong() + bytes(secret) <= MAX_BYTES)
     private const val MAX_BYTES = 1_048_576
     private const val MAX_TEXT_BYTES = 65_536
-    private const val MAX_LINES = 20_000
     private const val MAX_DEPTH = 16
     private val NON_SIMPLE_MARKERS = setOf("RRULE", "EXRULE", "RDATE", "EXDATE", "RECURRENCE-ID", "ATTENDEE", "ORGANIZER", "STATUS", "METHOD")
     private val STAMP = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'").withResolverStyle(ResolverStyle.STRICT)
