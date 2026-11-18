@@ -12,7 +12,8 @@ Scope: incoming synchronization, simple-event editing through personal-v2,
 safe migration and retirement of legacy title/text/time paths, hourly refresh,
 and V05 reminder/color/series/occurrence/guest editing. These are release targets;
 current outgoing capability remains narrower. Read-only is the default. See the
-[accepted specification](SPECIFICATION.md). Guests may be deferred only by the owner.
+[accepted specification](SPECIFICATION.md). Invitation and cancellation delivery to a
+recipient are required for the 0.1 candidate.
 
 SyncAdapter relays Android requests to WorkManager. Periodic work runs hourly by
 default. Android’s automatic sync switches control uploads. Manual requests from

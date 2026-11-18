@@ -32,8 +32,8 @@ V12 governs the F-Droid distribution. The candidate is intended for several
 weeks of daily use before the maintainer decides whether to submit it.
 
 Implement V05 in order: reminders, color, recurrence, then guests. Guests require
-Proton's encrypted invitation delivery. The owner may defer them to 0.2 after the
-research if they would unduly delay 0.1; no such deferral is assumed here.
+Proton's encrypted invitation delivery. The 0.1 release candidate requires verified
+delivery of both an invitation and its cancellation to the recipient.
 
 ## 3. Non-goals
 
@@ -100,7 +100,7 @@ Android may delay background work; no delivery deadline is guaranteed.
 | Calendar write options | One Read-only / Editable mode. |
 | Concurrent changes | Overwrite risk accepted for 0.1. |
 | Minimum Android | Android 12, minSdk 31. |
-| Reminders, color, recurrence, guests | Included in V05 for 0.1, subject to the explicit possible guest deferral above. |
+| Reminders, color, recurrence, guests | Required for V05 in 0.1. |
 | Qualified clients | /e/OS Calendar first, Etar, and Google Calendar if possible. Samsung Calendar is deferred beyond 0.1; the personal Samsung phone is not a test target. |
 | Sign out | OK / Cancel warning, mentioning pending uploads when present. OK removes Calendeer calendars from the phone; Cancel changes nothing. |
 | Application identity | com.patmanak.calendeer and com.patmanak.calendeer.account before first F-Droid publication. Internal Kotlin package renaming is optional. |
