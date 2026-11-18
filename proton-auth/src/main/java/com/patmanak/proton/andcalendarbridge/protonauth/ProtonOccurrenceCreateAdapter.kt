@@ -12,7 +12,7 @@ internal fun interface OccurrenceCreateCryptography {
         metadata: JsonObject, bootstrap: JsonObject, row: JsonObject): CreateAttemptRecord
 }
 
-/** The caller's journal owns final native/SQL admission for a first detached occurrence.
+/** The caller's journal owns final native/SQL admission for a generated occurrence.
  * UNKNOWN submission is inert. Its separate inspector has no journal or transport permit. */
 internal class ProtonOccurrenceCreateAdapter(private val sessions: CatalogSessionSource,
     private val context: EventContextRefresher, private val metadata: CreateCalendarMetadataRemote,
@@ -20,7 +20,7 @@ internal class ProtonOccurrenceCreateAdapter(private val sessions: CatalogSessio
     private val crypto: OccurrenceCreateCryptography, private val verifier: SeriesFamilyEventVerifier,
     private val protector: EventPayloadProtector, private val childVerifier: OccurrenceChildVerifier) {
     private val codec = ProtonOccurrenceSubmissionCodec(protector)
-    private val family = ProtonCreatedEventReadback(sessions, remote, events, CreateEventVerifier { _, _, _, _, _, _ -> null }, verifier)
+    private val family = ProtonOccurrenceFamily(sessions, events, remote, verifier, childVerifier)
 
     suspend fun readExpectation(record: CreateAttemptRecord, draft: CalendarCreateDraft): EventContent {
         require(record.id == draft.correlation && record.scope == draft.scope)
@@ -34,23 +34,25 @@ internal class ProtonOccurrenceCreateAdapter(private val sessions: CatalogSessio
         val frozen = draft.frozen()
         val intent = requireNotNull(frozen.occurrence)
         val candidate = requireNotNull(intent.occurrence)
-        val master = candidate.master
         if (!ProtonEventColourPolicy.accepts(intent.content.colorRgb)) createUnavailable(CreatePreparationFailure.UNSUPPORTED)
         ProtonSharedTextPatcher.isPersonalSingleOccurrence(candidate)
         val session = session(frozen.scope)
         context.refresh(session); checkSession(session)
-        family.requireSeries(session, frozen.scope, master) { checkSession(session) }
+        suspend fun observe() = family.observe(session, frozen.scope, candidate) { checkSession(session) }
+        val before = observe()
         val calendar = metadata.calendar(session, frozen.scope.calendar.value); checkSession(session)
-        val row = remote.event(session, frozen.scope.calendar.value, master.eventId.value); checkSession(session)
-        val bootstrap = events.bootstrap(session, frozen.scope.calendar.value); checkSession(session)
-        val record = crypto.prepare(session, intent, frozen.correlation, calendar, bootstrap, row)
+        val record = crypto.prepare(session, intent, frozen.correlation, calendar, before.bootstrap, before.source)
         checkSession(session)
         require(record.id == frozen.correlation && record.scope == frozen.scope && record.format == OCCURRENCE_CREATE_SUBMISSION_FORMAT &&
             record.state == CreateAttemptState.PREPARED && record.protectedEvidence == null)
-        codec.open(record, intent)
-        family.requireSeries(session, frozen.scope, master) { checkSession(session) }
+        val prepared = codec.open(record, intent)
+        require(prepared.siblings.isEmpty() && prepared.source == before.source)
+        val after = observe()
+        require(after.siblings == before.siblings && after.source == before.source && after.bootstrap == before.bootstrap)
+        val payload = if (before.siblings.isEmpty()) record.protectedPayload else codec.seal(record.id, intent,
+            prepared.context, prepared.source, prepared.request, prepared.notificationDefaults, before.siblings)
         checkSession(session)
-        PreparedCalendarCreate(record.scope, record.format, record.protectedPayload)
+        PreparedCalendarCreate(record.scope, record.format, payload)
     }
 
     suspend fun submit(record: CreateAttemptRecord, draft: CalendarCreateDraft,
@@ -66,7 +68,8 @@ internal class ProtonOccurrenceCreateAdapter(private val sessions: CatalogSessio
         val session = session(record.scope)
         val receipt = prepare(frozen)
         val fresh = codec.open(CreateAttemptRecord(record.id, record.scope, receipt.format, receipt.protectedPayload), intent)
-        require(original.context == fresh.context && original.source == fresh.source && original.notificationDefaults == fresh.notificationDefaults)
+        require(original.context == fresh.context && original.source == fresh.source &&
+            original.notificationDefaults == fresh.notificationDefaults && original.siblings == fresh.siblings)
         checkSession(session)
         var response: String? = null
         val allowsTransport = currentCreateTransportGuard(journal, record.scope)
@@ -108,28 +111,8 @@ internal class ProtonOccurrenceCreateAdapter(private val sessions: CatalogSessio
             }
         }
         val session = session(record.scope)
-        suspend fun members() = family.uidFamily(session, record.scope, uid, 2) { checkSession(session) }
-        val ids = members() ?: return CreateSubmissionObservation.Unknown
-        val masterId = master.eventId.value
-        if (ids.size != 2 || masterId !in ids) return CreateSubmissionObservation.Unknown
-        val childId = (ids - masterId).single()
-        if (hint != null && hint != childId) return CreateSubmissionObservation.Unknown
-        val source = remote.event(session, calendar, masterId)
-        checkSession(session)
-        if (source != retained.source) return CreateSubmissionObservation.Unknown
-        val child = remote.event(session, calendar, childId)
-        checkSession(session)
-        require(child.string("ID") == childId && child.string("CalendarID") == calendar && child.string("UID") == uid)
-        qualifyOccurrenceChild(child, retained)
-        val bootstrap = events.bootstrap(session, calendar)
-        checkSession(session)
-        if (verifier.verify(session, calendar, bootstrap, source, uid) != master) return CreateSubmissionObservation.Unknown
-        checkSession(session)
-        val actual = childVerifier.verify(session, calendar, bootstrap, child, uid) ?: return CreateSubmissionObservation.Unknown
-        checkSession(session)
-        if (actual.eventId.value != childId || normalizedCreateReadback(actual.content) != normalizedCreateReadback(candidate.content) || members() != ids)
-            return CreateSubmissionObservation.Unknown
-        return CreateSubmissionObservation.Verified(CreateAttemptIdentity.of(record), actual.copy(content = candidate.content))
+        val observed = family.observe(session, record.scope, candidate, retained, hint) { checkSession(session) }
+        return CreateSubmissionObservation.Verified(CreateAttemptIdentity.of(record), requireNotNull(observed.created))
     }
 
     private suspend fun session(scope: CalendarScope) = sessions.current()?.takeIf { it.userId.id == scope.account.value }

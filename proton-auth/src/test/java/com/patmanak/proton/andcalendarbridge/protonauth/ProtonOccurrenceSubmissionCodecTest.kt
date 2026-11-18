@@ -60,6 +60,26 @@ class ProtonOccurrenceSubmissionCodecTest {
             plain.replaceFirst("{", "{\"extra\":null,"), plain.replace("\"version\":5", "\"version\":4"),
             " ".repeat(4_194_305))) refused { codec.open(record(changed), intent) }
     }
+    @Test fun additionalOccurrenceRequiresAnExplicitNonemptySetOfDistinctSiblingIdentities() {
+        val slot = Instant.parse("2030-04-03T00:00:00Z").epochSecond
+        fun witness(point: Long) = buildJsonObject { put("revision", "observed"); put("slot", point) }
+        val siblings = buildJsonObject { put("existing", witness(slot)) }
+        val extra = record(codec.seal(id, intent, context, source, request, JsonNull, siblings))
+        assertEquals(siblings, codec.open(extra, intent).siblings)
+        assertEquals(emptySet<String>(), codec.open(record(), intent).siblings.keys)
+        val parsed = json(extra.protectedPayload)
+        for (invalid in listOf(JsonObject(parsed - "siblings"),
+            JsonObject(parsed + ("kind" to JsonPrimitive("first-personal-occurrence"))),
+            JsonObject(parsed + ("siblings" to JsonObject(emptyMap()))))) {
+            refused { codec.open(record(invalid.toString()), intent) }
+        }
+        for (invalid in listOf(JsonObject(siblings + ("another" to witness(slot))),
+            JsonObject(siblings + ("master" to witness(slot + 86_400))),
+            JsonObject(siblings + ("another" to witness(slot - 86_400))),
+            JsonObject(siblings + ("another" to witness(slot + 1))))) {
+            refused { codec.seal(id, intent, context, source, request, JsonNull, invalid) }
+        }
+    }
     @Test fun updateMultipleOperationsForeignParentOrMemberCannotBeSealed() {
         for (changed in listOf(request.toString().replace("\"Overwrite\":0", "\"Overwrite\":1"),
             request.toString().replace("\"IsImport\":0", "\"IsImport\":1"),

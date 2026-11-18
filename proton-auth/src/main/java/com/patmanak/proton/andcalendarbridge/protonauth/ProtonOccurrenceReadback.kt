@@ -14,14 +14,16 @@ internal fun occurrenceChildVerifier(decoder: ProtonEventDecryptor) = Occurrence
     decoded.changes.singleOrNull()?.takeIf { decoded.deferred.isEmpty() }
 }
 
+internal fun occurrenceEpoch(original: RecurrencePoint): Long = when (original) {
+    is RecurrencePoint.Timed -> original.instant.epochSecond
+    is RecurrencePoint.AllDay -> original.date.atStartOfDay(ZoneOffset.UTC).toEpochSecond()
+}
+
 /** Compare the signed packets of this specific attempt. Two edits of the same slot can have identical visible fields. */
 internal fun qualifyOccurrenceChild(row: JsonObject, retained: ProtonOccurrenceSubmission) {
     val candidate = requireNotNull(retained.intent.occurrence)
     val event = retained.request.array("Events").single().jsonObject.obj("Event")
-    val slot = when (val original = candidate.original) {
-        is RecurrencePoint.Timed -> original.instant.epochSecond
-        is RecurrencePoint.AllDay -> original.date.atStartOfDay(ZoneOffset.UTC).toEpochSecond()
-    }
+    val slot = occurrenceEpoch(candidate.original)
     require(row.number("RecurrenceID") == slot && row["IsPersonalSingleEdit"] == event.getValue("IsPersonalSingleEdit"))
     // Only these two fields differ from the closed personal GET profile.
     ProtonPersonalEventWire.qualify(JsonObject(row + mapOf("RecurrenceID" to JsonNull, "IsPersonalSingleEdit" to JsonPrimitive(false))))

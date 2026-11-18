@@ -8,16 +8,18 @@ internal val OCCURRENCE_CREATE_SUBMISSION_FORMAT = AdapterFormat("proton-calenda
 
 /** Protected snapshot inspection only. It grants neither preparation nor dispatch authority. */
 internal class ProtonOccurrenceSubmission(val intent: LocalCreateIntent, val context: JsonObject,
-    val source: JsonObject, val request: JsonObject, val notificationDefaults: JsonElement) {
+    val source: JsonObject, val request: JsonObject, val notificationDefaults: JsonElement, val siblings: JsonObject) {
     override fun toString() = "ProtonOccurrenceSubmission(REDACTED)"
 }
 
 internal class ProtonOccurrenceSubmissionCodec(private val protector: EventPayloadProtector) {
     fun seal(id: MutationId, intent: LocalCreateIntent, context: JsonObject, source: JsonObject,
-        request: JsonObject, notificationDefaults: JsonElement): String {
+        request: JsonObject, notificationDefaults: JsonElement, siblings: JsonObject = JsonObject(emptyMap())): String {
         val record = CreateAttemptRecord(id, intent.reservation.scope, OCCURRENCE_CREATE_SUBMISSION_FORMAT, "unsealed")
         val root = buildJsonObject {
-            put("version", 5); put("kind", "first-personal-occurrence")
+            put("version", 5)
+            put("kind", if (siblings.isEmpty()) "first-personal-occurrence" else "additional-personal-occurrence")
+            if (siblings.isNotEmpty()) put("siblings", siblings)
             put("binding", binding(record, intent)); put("context", context); put("source", source)
             put("request", request); put("notificationDefaults", notificationDefaults)
         }
@@ -34,13 +36,33 @@ internal class ProtonOccurrenceSubmissionCodec(private val protector: EventPaylo
         return validate(parse(protector.open(record.protectedPayload)), record, intent)
     }
     private fun validate(root: JsonObject, record: CreateAttemptRecord, intent: LocalCreateIntent): ProtonOccurrenceSubmission {
-        require(root.keys == setOf("version", "kind", "binding", "context", "source", "request", "notificationDefaults"))
-        require(root["version"] == JsonPrimitive(5) && root.string("kind") == "first-personal-occurrence")
+        val common = setOf("version", "kind", "binding", "context", "source", "request", "notificationDefaults")
+        require(root["version"] == JsonPrimitive(5))
+        val siblings = when (root.string("kind")) {
+            "first-personal-occurrence" -> {
+                require(root.keys == common)
+                JsonObject(emptyMap())
+            }
+            "additional-personal-occurrence" -> {
+                require(root.keys == common + "siblings")
+                root.obj("siblings").also { require(it.isNotEmpty()) }
+            }
+            else -> throw IllegalArgumentException("Unknown occurrence capsule")
+        }
         require(root.obj("binding") == binding(record, intent))
         val candidate = requireNotNull(intent.occurrence)
         val context = root.obj("context"); val source = root.obj("source"); val request = root.obj("request")
         require(source.string("ID") == candidate.master.eventId.value && source.string("CalendarID") == record.scope.calendar.value &&
             source.string("UID") == candidate.master.content.recurrence!!.uid)
+        val availableSlots = generatedOccurrenceSlots(candidate.master.content).mapTo(mutableSetOf(), ::occurrenceEpoch)
+        availableSlots.remove(occurrenceEpoch(candidate.original))
+        require(siblings.size <= availableSlots.size)
+        for ((id, value) in siblings) {
+            val sibling = value.jsonObject
+            require(id.isNotBlank() && id.length <= 4096 && id != candidate.master.eventId.value &&
+                sibling.keys == setOf("revision", "slot") && sibling.string("revision").let { it.isNotBlank() && it.length <= 4096 } &&
+                availableSlots.remove(sibling.number("slot")))
+        }
         require(context.string("member").isNotBlank() && request.string("MemberID") == context.string("member"))
         require(request.keys == setOf("MemberID", "IsImport", "Events") && request["IsImport"] == JsonPrimitive(0))
         val operation = request.array("Events").single() as JsonObject
@@ -53,7 +75,7 @@ internal class ProtonOccurrenceSubmissionCodec(private val protector: EventPaylo
         require(event["IsPersonalSingleEdit"] in listOf(JsonPrimitive(true), JsonPrimitive(false)))
         val defaults = requireNotNull(root["notificationDefaults"])
         require(defaults == JsonNull || defaults is JsonArray)
-        return ProtonOccurrenceSubmission(intent.copy(), context, source, request, defaults)
+        return ProtonOccurrenceSubmission(intent.copy(), context, source, request, defaults, siblings)
     }
     private fun binding(record: CreateAttemptRecord, intent: LocalCreateIntent): JsonObject {
         val link = CapturedCreateDispatchIdentity.ofOccurrence(record, intent)

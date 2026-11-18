@@ -50,6 +50,22 @@ class ProtonSeriesFamilyQualificationTest {
             assertNull(f.qualify()); assertEquals(listOf("uid:0"), f.steps)
         }
     }
+    @Test fun occurrenceFamilyEnumerationNeedsATerminalPageAndDistinctIdsWithinItsSlotBound() = runTest {
+        val f = Fixture()
+        val page = List(100) { JsonObject(f.row + ("ID" to JsonPrimitive("event-$it"))) }
+        suspend fun enumerate(last: List<JsonObject>, bound: Int): Set<String>? {
+            f.pages = listOf(page, last)
+            f.steps.clear()
+            return f.readback.uidFamily(f.session, f.scope, f.uid, bound) { }
+        }
+        assertEquals(100, enumerate(emptyList(), 100)?.size)
+        assertEquals(listOf("uid:0", "uid:1"), f.steps)
+        assertEquals(101, enumerate(listOf(f.row), 101)?.size)
+        assertNull(enumerate(listOf(f.row), 100))
+        assertNull(enumerate(listOf(page.first()), 101))
+        assertNull(enumerate(emptyList(), 99))
+        assertEquals(listOf("uid:0"), f.steps)
+    }
     @Test fun lookupDoesNotSubstituteTheIndividualReadOrAcceptDetachedMetadata() = runTest {
         val sample = Fixture()
         val variants = listOf("ID", "CalendarID", "UID").map { JsonObject(sample.row + (it to JsonPrimitive("foreign"))) } +
@@ -132,6 +148,7 @@ class ProtonSeriesFamilyQualificationTest {
             recurrence = EventRecurrence(uid, "FREQ=DAILY;COUNT=5"), details = EventDetails()))
         val row = buildJsonObject { put("ID", "master"); put("CalendarID", scope.calendar.value); put("UID", uid) }
         var rows = listOf(row)
+        var pages: List<List<JsonObject>>? = null
         var individual = row
         var actual: RemoteChange.Upsert? = base
         var current: CatalogSession? = session
@@ -142,7 +159,7 @@ class ProtonSeriesFamilyQualificationTest {
         val readback = ProtonCreatedEventReadback(CatalogSessionSource { current }, object : CreateReadbackRemote {
             override suspend fun byUid(session: CatalogSession, calendar: String, uid: String, page: Int): List<JsonObject> {
                 assertEquals(scope.calendar.value, calendar); assertEquals(this@Fixture.uid, uid)
-                step("uid:$page"); return rows
+                step("uid:$page"); return pages?.get(page) ?: rows
             }
             override suspend fun event(session: CatalogSession, calendar: String, id: String): JsonObject {
                 assertEquals(scope.calendar.value, calendar); assertEquals(base.eventId.value, id)

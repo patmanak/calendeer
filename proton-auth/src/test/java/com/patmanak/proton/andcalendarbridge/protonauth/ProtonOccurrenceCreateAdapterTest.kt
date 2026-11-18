@@ -47,15 +47,21 @@ class ProtonOccurrenceCreateAdapterTest {
         var onRead: () -> Unit = {}
         var sent: JsonObject? = null
         var childRow: JsonObject? = null
+        var siblingRow: JsonObject? = null
+        var signedSibling: RemoteChange.Upsert? = null
         var familyOverride: List<JsonObject>? = null
         var observedChild = RemoteChange.Upsert(EventId("child"), Revision("observed"), intent.occurrence!!.content)
         val remote = object : CreateSubmissionRemote {
             override suspend fun byUid(session: CatalogSession, calendar: String, uid: String, page: Int): List<JsonObject> {
                 reads++; onRead(); check(calendar == "calendar" && uid == "master@calendeer.invalid" && page == 0)
-                return familyOverride ?: if (extraChild) listOf(row, JsonObject(row + ("ID" to JsonPrimitive("child")))) else listOfNotNull(row, childRow)
+                return familyOverride ?: if (extraChild) listOf(row, JsonObject(row + ("ID" to JsonPrimitive("child")))) else listOfNotNull(row, siblingRow, childRow)
             }
             override suspend fun event(session: CatalogSession, calendar: String, id: String): JsonObject {
-                reads++; onRead(); return if (id == "master") row else checkNotNull(childRow)
+                reads++; onRead(); return when (id) {
+                    "master" -> row
+                    "sibling" -> checkNotNull(siblingRow)
+                    else -> checkNotNull(childRow)
+                }
             }
             override suspend fun send(session: CatalogSession, calendar: String, request: JsonObject, allowsTransport: () -> Boolean): String = error("Historical sender must refuse")
             override suspend fun sendOccurrence(session: CatalogSession, calendar: String, request: JsonObject, allowsTransport: () -> Boolean): String {
@@ -78,7 +84,9 @@ class ProtonOccurrenceCreateAdapterTest {
                 val record = CreateAttemptRecord(id, scope, OCCURRENCE_CREATE_SUBMISSION_FORMAT,
                     codec.seal(id, captured, context, source, generated, JsonNull))
                 afterCrypto(); record
-            }, SeriesFamilyEventVerifier { _, _, _, _, _ -> master }, protector, OccurrenceChildVerifier { _, _, _, _, _ -> observedChild })
+            }, SeriesFamilyEventVerifier { _, _, _, _, _ -> master }, protector, OccurrenceChildVerifier { _, _, _, observed, _ ->
+                if (observed.string("ID") == "sibling") signedSibling else observedChild
+            })
         suspend fun prepared(): CreateAttemptRecord = adapter.prepare(reserved.draft).let {
             CreateAttemptRecord(reserved.attempt, scope, it.format, it.protectedPayload)
         }
@@ -86,6 +94,11 @@ class ProtonOccurrenceCreateAdapterTest {
             CatalogSessionSource { session }, remote, events, CreateEventVerifier { _, _, _, _, _, _ -> error("Wrong verifier") }, adapter)
         suspend fun unknownWithChild(): CreateAttemptRecord {
             val record = prepared()
+            showCreatedChild(record)
+            resetCounts()
+            return record.copy(state = CreateAttemptState.OUTCOME_UNKNOWN)
+        }
+        fun showCreatedChild(record: CreateAttemptRecord) {
             val event = codec.open(record, intent).request.array("Events").single().jsonObject.obj("Event")
             childRow = buildJsonObject {
                 put("ID", "child"); put("UID", row.string("UID")); put("CalendarID", "calendar")
@@ -98,10 +111,18 @@ class ProtonOccurrenceCreateAdapterTest {
                 put("SharedEvents", JsonArray(event.array("SharedEventContent").map { JsonObject(it.jsonObject + ("Author" to JsonPrimitive("synthetic@example.invalid"))) }))
                 put("CreateTime", 1); put("ModifyTime", 2)
             }
-            resetCounts()
-            return record.copy(state = CreateAttemptState.OUTCOME_UNKNOWN)
         }
         fun journal(record: CreateAttemptRecord) = Journal(record)
+        suspend fun installSibling() {
+            unknownWithChild()
+            val date = LocalDate.parse("2030-04-03")
+            val sibling = JsonObject(checkNotNull(childRow) + mapOf("ID" to JsonPrimitive("sibling"),
+                "RecurrenceID" to JsonPrimitive(date.atStartOfDay(ZoneOffset.UTC).toEpochSecond())))
+            siblingRow = sibling
+            signedSibling = observedChild.copy(eventId = EventId("sibling"), revision = sibling.revision(json("{}")),
+                content = observedChild.content.copy(recurrence = EventRecurrence(row.string("UID"), original = RecurrencePoint.AllDay(date))))
+            childRow = null
+        }
         fun resetCounts() { reads = 0; preparations = 0; sends = 0 }
     }
     private class Journal(var value: CreateAttemptRecord) : CreateAttemptJournal {
@@ -215,6 +236,70 @@ class ProtonOccurrenceCreateAdapterTest {
             assertTrue(runCatching { f.adapter.submit(record, f.reserved.draft, journal) }.isFailure)
             assertEquals(0, journal.claims); assertEquals(0, f.sends); assertEquals(record, journal.value)
         }
+    }
+    @Test fun anotherGeneratedSlotCanBeCreatedAndIndependentlyInspectedWithItsPriorSibling() = runTest {
+        val f = Fixture()
+        f.installSibling()
+        val record = f.prepared()
+        val journal = f.journal(record)
+        assertSame(CreateSubmissionObservation.Unknown, f.adapter.submit(record, f.reserved.draft, journal))
+        assertEquals(f.codec.open(record, f.intent).request, f.sent)
+        assertEquals(1, f.sends)
+        val unknown = journal.value
+        f.showCreatedChild(unknown)
+        f.resetCounts()
+        assertTrue(f.port.inspectCaptured(unknown, f.reserved.draft) is CreateSubmissionObservation.Verified)
+        val sibling = checkNotNull(f.siblingRow)
+        val changed = JsonObject(sibling + ("ModifyTime" to JsonPrimitive(3)))
+        f.siblingRow = changed
+        f.signedSibling = checkNotNull(f.signedSibling).copy(revision = changed.revision(json("{}")))
+        assertSame(CreateSubmissionObservation.Unknown, f.port.inspectCaptured(unknown, f.reserved.draft))
+        f.siblingRow = null
+        assertSame(CreateSubmissionObservation.Unknown, f.port.inspectCaptured(unknown, f.reserved.draft))
+        assertEquals(0, f.sends)
+    }
+
+    @Test fun staleSiblingOccupiedTargetOrUnverifiedSiblingCannotBeClaimed() = runTest {
+        for (variant in 0..5) {
+            val f = Fixture()
+            f.installSibling()
+            val record = f.prepared()
+            val journal = f.journal(record)
+            val sibling = checkNotNull(f.siblingRow)
+            val previous = checkNotNull(f.signedSibling)
+            when (variant) {
+                0 -> f.siblingRow = null
+                1 -> f.signedSibling = null
+                2 -> f.siblingRow = JsonObject(sibling + ("SharedKeyPacket" to JsonPrimitive("changed")))
+                3 -> {
+                    val occupied = JsonObject(sibling + ("RecurrenceID" to JsonPrimitive(Instant.parse("2030-04-02T00:00:00Z").epochSecond)))
+                    f.siblingRow = occupied
+                    f.signedSibling = previous.copy(content = f.observedChild.content, revision = occupied.revision(json("{}")))
+                }
+                4 -> f.afterCrypto = { f.siblingRow = null }
+                5 -> {
+                    val changed = JsonObject(sibling + ("LastEditTime" to JsonPrimitive(3)))
+                    f.siblingRow = changed
+                    f.signedSibling = previous.copy(revision = changed.revision(json("{}")))
+                }
+            }
+            assertTrue("variant $variant", runCatching { f.adapter.submit(record, f.reserved.draft, journal) }.isFailure)
+            assertEquals(0, journal.claims)
+            assertEquals(0, f.sends)
+        }
+    }
+
+    @Test fun historicalFirstOccurrenceCannotAdoptAnObservedSibling() = runTest {
+        val f = Fixture()
+        val historical = f.prepared()
+        val journal = f.journal(historical)
+        f.installSibling()
+        assertTrue(runCatching { f.adapter.submit(historical, f.reserved.draft, journal) }.isFailure)
+        f.showCreatedChild(historical)
+        assertSame(CreateSubmissionObservation.Unknown,
+            f.port.inspectCaptured(historical.copy(state = CreateAttemptState.OUTCOME_UNKNOWN), f.reserved.draft))
+        assertEquals(0, journal.claims)
+        assertEquals(0, f.sends)
     }
     @Test fun changedContextOrSourceCannotSubstituteARegeneratedRequest() = runTest {
         for (changeKey in listOf(false, true)) {
