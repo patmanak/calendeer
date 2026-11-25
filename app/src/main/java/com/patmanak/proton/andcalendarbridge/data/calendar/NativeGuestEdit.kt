@@ -94,8 +94,13 @@ internal fun AndroidCalendarProjection.readNativeGuestEdit(scope: CalendarScope,
     val organizer = organizers.singleOrNull()
     if (organizer != null && !isNativeGuestOwner(organizer, row, account.name)) return null
     val selfStatus = values.getAsInteger(Events.SELF_ATTENDEE_STATUS)
+    // Etar can remove both rows on cancellation. The Provider may keep the
+    // previous owner status on the parent even though both children are gone.
+    val removingLastGuest = attendeeRows.isEmpty() && base.content.details?.let {
+        it.organizer != null && it.attendees.size == 1
+    } == true
     if (selfStatus != Attendees.ATTENDEE_STATUS_NONE &&
-        !(organizer != null && selfStatus == Attendees.ATTENDEE_STATUS_ACCEPTED)) return null
+        !(selfStatus == Attendees.ATTENDEE_STATUS_ACCEPTED && (organizer != null || removingLastGuest))) return null
     val guest = guests.singleOrNull()
     val attendee = guest?.let { readNativeGuest(it, row, draft = dirty == 1) ?: return null }
     val content = EventContent(values.getAsString(Events.TITLE).orEmpty(), time,

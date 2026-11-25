@@ -188,10 +188,12 @@ Android event. After the first Calendar response, inspection recovered the pendi
 operation without repeating either send. The recipient confirmed receiving two
 messages for the same synthetic event and supplied the second subject, which
 matched the expected cancellation prefix and event title.
-The transport qualification invoked the organizer delivery path directly. The
-production worker now captures guest-only edits on eligible Android rows and
-uses the same delivery path. A complete editor-to-recipient journey through
-that worker still requires live qualification.
+The first transport qualification invoked the organizer delivery path directly.
+A later test used Etar on a physical phone to save one addition and one removal.
+After each in-place compatibility update, reopening Calendeer started recovery
+of the saved draft. The worker used one attempt per edit and acknowledged both
+signed revisions on the same native row. The closed-app trigger still needs a
+fresh run with the final Android compatibility changes.
 
 The supported Android edit changes a single pending required Proton recipient
 on a simple UTC event with an authenticated organizer. Etar requires the native
@@ -200,6 +202,9 @@ verified organizer in the import store and uses it in the signed messages.
 When saving the first guest, Etar also inserts an organizer row with the
 local account label. Calendeer verifies that exact row and keeps it on Android.
 Only the actual guest enters the signed roster and Mail request.
+When Etar removes the last guest, the Provider can retain the owner's previous
+status after removing the two child rows. Calendeer accepts this status for
+the empty roster of an already verified single-guest organizer event.
 
 The worker retains an encrypted readback bound to the frozen pair. Android
 stamps an acknowledgement on the exact edited row. Recovery can restore the

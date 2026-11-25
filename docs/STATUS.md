@@ -66,10 +66,10 @@ maintainer approval and the [distribution checks](FDROID.md).
   Removal planning checks signed family members and preserves existing exclusions.
   Whole-series deletion can prepare a sealed batch and inspect each member after an
   uncertain response. Series deletion still needs a worker and native acknowledgement. [Occurrence support](research/OCCURRENCE_WRITES.md).
-- On a test phone, Proton Mail accepted one invitation and its cancellation for the
-  same event. Signed Proton Calendar reads confirmed the guest was added and removed.
-  The recipient confirmed receipt of both messages. The Android worker handles qualified guest-only edits.
-  Superseded guest edits and a live journey from Android to a dedicated recipient remain release gates. [Guest changes](research/GUEST_WRITES.md).
+- Etar guest edits on the test phone reached Proton through the Android worker.
+  Both saved drafts resumed after an in-place compatibility update and app reopen.
+  Signed reads and native acknowledgements confirmed the add and remove on the same event.
+  Closed-app delivery without recovery and superseded guest edits remain release gates. [Guest changes](research/GUEST_WRITES.md).
 - UNKNOWN is inspect-only, never reset/resend. Unsupported local changes and
   conflicts retain their variants. Native permission/account/generation and consent
   are rechecked; a system sync request cannot lift a paused CREATE.

@@ -99,6 +99,7 @@ class GuestEditProviderDeviceTest {
             }
 
             assertEquals(1, resolver.delete(guestRow, null, null))
+            assertEquals(1, resolver.delete(placeholder, null, null))
             val cancelled = invited.content.copy(details = invited.content.details!!.copy(attendees = emptyList()))
             assertEquals(cancelled, projection.captureOwnedGuestEdit(scope, invited)?.content)
             val verifiedCancel = invited.copy(revision = Revision("guest-cancelled"), content = cancelled,
@@ -108,8 +109,7 @@ class GuestEditProviderDeviceTest {
             assertEquals(originalReminder, reminderRow(row))
             assertEquals("1", field(row, Events.HAS_ATTENDEE_DATA))
             resolver.query(placeholder, arrayOf(Attendees.ATTENDEE_EMAIL), null, null, null)!!.use {
-                assertTrue(it.moveToFirst())
-                assertEquals(owner, it.getString(0))
+                assertEquals(0, it.count)
             }
         }
     }
