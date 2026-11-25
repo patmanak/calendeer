@@ -6,6 +6,15 @@ import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
+import me.proton.core.domain.entity.UserId
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -63,6 +72,154 @@ class ProtonEntireSeriesRemovalTest {
         for (entries in listOf("", success, "$success,$success", "$success,${failure.replace("1,", "2,")}",
             "$success,${failure.replace("\"Index\":1", "\"Index\":1,\"Index\":0")}")) assertNull(parse(entries))
     }
+
+    @Test fun entireSeriesPermitSendsTheFrozenOperationsOnce() = runTest {
+        val fixture = Fixture()
+        val sealed = requireNotNull(fixture.prepare())
+        val codec = ProtonEntireSeriesRemovalCodec(fixture.seed.protector)
+        val session = fixture.seed.initial
+        val permit = ProtonEntireSeriesDeleteDispatchAttempt(session, sealed, codec) { true }
+        val request = permit.request()
+        assertTrue(requireNotNull(request.body).isOneShot())
+        var exchanges = 0
+        val client = guardedClient { received ->
+            exchanges++
+            assertEquals("PUT", received.method)
+            assertEquals("calendar-api.proton.me", received.url.host)
+            assertEquals("https", received.url.scheme)
+            assertEquals(listOf("calendar", "v1", sealed.key.scope.calendar.value, "events", "sync"), received.url.pathSegments)
+            val sink = Buffer()
+            requireNotNull(received.body).writeTo(sink)
+            assertEquals("""{"MemberID":"${fixture.seed.context.string("member")}","Events":[{"ID":"child","DeletionReason":0},{"ID":"master","DeletionReason":0}]}""",
+                sink.readUtf8())
+            throw java.io.IOException("Synthetic response loss")
+        }
+        assertEquals("Synthetic response loss", assertThrows(java.io.IOException::class.java) {
+            client.newCall(request.authenticatedAs(session)).execute().close()
+        }.message)
+        assertThrows(ProtonSingleDispatchDenied::class.java) {
+            client.newCall(request.authenticatedAs(session)).execute().close()
+        }
+        assertEquals(1, exchanges)
+    }
+
+    @Test fun entireSeriesPermitRejectsTamperingAndCannotBorrowAnotherPermit() = runTest {
+        val fixture = Fixture()
+        val sealed = requireNotNull(fixture.prepare())
+        val codec = ProtonEntireSeriesRemovalCodec(fixture.seed.protector)
+        val clean = fixture.seed.protector.open(sealed.protectedPayload)
+        val session = fixture.seed.initial
+        val permit = ProtonEntireSeriesDeleteDispatchAttempt(session, sealed, codec) { true }
+        val request = permit.request()
+        val url = request.url
+        val batch = codec.open(sealed).request.toString()
+        val single = """{"MemberID":"member","Events":[{"ID":"master","DeletionReason":0}]}"""
+        assertThrows(ProtonSingleDispatchDenied::class.java) { ProtonDeleteDispatchAttempt(url, batch) }
+        for (tampered in listOf(clean.replace("\"DeletionReason\":0", "\"DeletionReason\":1"),
+            clean.replace("\"id\":\"child\"", "\"id\":\"master\""),
+            clean.replace("\"ID\":\"child\"", "\"ID\":\"master\""),
+            clean.replace("\"DeletionReason\":0", "\"DeletionReason\":0,\"DeletionReason\":1"),
+            clean.replace("\"ID\":\"child\"", "\"ID\":\"child\",\"Event\":{}"),
+            " ".repeat(DeleteAttemptRecord.MAX_PAYLOAD_BYTES + 1))) {
+            val forged = sealed.copy(protectedPayload = fixture.seed.protector.seal(tampered))
+            assertThrows(ProtonSingleDispatchDenied::class.java) {
+                ProtonEntireSeriesDeleteDispatchAttempt(session, forged, codec) { true }
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ProtonEntireSeriesDeleteDispatchAttempt(session.copy(userId = UserId("foreign-account")), sealed, codec) { true }
+        }
+        val client = guardedClient { error("Unexpected exchange") }
+        val legacy = ProtonDeleteDispatchAttempt(url, single)
+        for (modified in listOf(
+            request.newBuilder().url(url.newBuilder().setPathSegment(2, "other").build()).build(),
+            request.newBuilder().url(url.newBuilder().host("foreign.invalid").build()).build(),
+            request.newBuilder().url(url.newBuilder().addQueryParameter("extra", "1").build()).build(),
+            request.newBuilder().get().build(), request.newBuilder().put(batch.toRequestBody()).build(),
+            request.newBuilder().tag(ProtonEntireSeriesDeleteDispatchAttempt::class.java, null).build(),
+            request.newBuilder().tag(ProtonDeleteDispatchAttempt::class.java, legacy).build(),
+            legacy.request().newBuilder().tag(ProtonEntireSeriesDeleteDispatchAttempt::class.java, permit).build())) {
+            assertThrows(ProtonSingleDispatchDenied::class.java) {
+                client.newCall(modified.authenticatedAs(session)).execute().close()
+            }
+        }
+        val legacyClient = guardedClient { submitted ->
+            val sink = Buffer()
+            requireNotNull(submitted.body).writeTo(sink)
+            assertEquals(single, sink.readUtf8())
+            Response.Builder().request(submitted).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("{}".toResponseBody()).build()
+        }
+        legacyClient.newCall(legacy.request()).execute().use { assertEquals(200, it.code) }
+    }
+
+    @Test fun entireSeriesExchangeRequiresOneHeaderForTheFrozenAuthenticatedSession() = runTest {
+        val fixture = Fixture()
+        val sealed = requireNotNull(fixture.prepare())
+        val codec = ProtonEntireSeriesRemovalCodec(fixture.seed.protector)
+        val session = fixture.seed.initial
+        val modifications: List<(Request) -> Request> = listOf(
+            { it.newBuilder().removeHeader("x-pm-uid").build() },
+            { it.newBuilder().header("x-pm-uid", "other-session").build() },
+            { it.newBuilder().addHeader("x-pm-uid", session.sessionId.id).build() },
+            { it.newBuilder().removeHeader("Authorization").build() },
+            { it.newBuilder().header("Authorization", "Basic synthetic").build() },
+            { it.newBuilder().addHeader("Authorization", "Bearer alternate").build() },
+        )
+        val client = guardedClient { error("Unexpected exchange") }
+        for (modify in modifications) {
+            val permit = ProtonEntireSeriesDeleteDispatchAttempt(session, sealed, codec) { true }
+            val authenticated = permit.request().authenticatedAs(session)
+            assertThrows(ProtonSingleDispatchDenied::class.java) { client.newCall(modify(authenticated)).execute().close() }
+            assertFalse(permit.exchange(authenticated))
+            assertThrows(ProtonSingleDispatchDenied::class.java) {
+                requireNotNull(authenticated.body).writeTo(Buffer())
+            }
+        }
+    }
+
+    @Test fun entireSeriesBodyRequiresTheExchangeAndCurrentAdmission() = runTest {
+        val fixture = Fixture()
+        val sealed = requireNotNull(fixture.prepare())
+        val codec = ProtonEntireSeriesRemovalCodec(fixture.seed.protector)
+        val session = fixture.seed.initial
+        val unclaimed = ProtonEntireSeriesDeleteDispatchAttempt(session, sealed, codec) { true }.request()
+        assertThrows(ProtonSingleDispatchDenied::class.java) { requireNotNull(unclaimed.body).writeTo(Buffer()) }
+        var allowed = true
+        val deniedExchange = ProtonEntireSeriesDeleteDispatchAttempt(session, sealed, codec) { allowed }
+        val deniedRequest = deniedExchange.request().authenticatedAs(session)
+        assertTrue(deniedExchange.enter(deniedRequest))
+        allowed = false
+        assertFalse(deniedExchange.exchange(deniedRequest))
+        allowed = true
+        assertFalse(deniedExchange.exchange(deniedRequest))
+        assertThrows(ProtonSingleDispatchDenied::class.java) { requireNotNull(deniedRequest.body).writeTo(Buffer()) }
+
+        val permit = ProtonEntireSeriesDeleteDispatchAttempt(session, sealed, codec) { allowed }
+        val request = permit.request().authenticatedAs(session)
+        assertTrue(permit.enter(request))
+        assertTrue(permit.exchange(request))
+        allowed = false
+        val sink = Buffer()
+        val body = requireNotNull(request.body)
+        assertThrows(ProtonSingleDispatchDenied::class.java) { body.writeTo(sink) }
+        assertEquals(0L, sink.size)
+        allowed = true
+        assertFalse(permit.exchange(request))
+        assertThrows(ProtonSingleDispatchDenied::class.java) { body.writeTo(sink) }
+    }
+
+    private fun Request.authenticatedAs(session: CatalogSession): Request = newBuilder()
+        .header("x-pm-uid", session.sessionId.id).header("Authorization", "Bearer synthetic").build()
+
+    // Exercise both production guard classes without opening a connection to the production-only URL.
+    private fun guardedClient(exchange: (Request) -> Response): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(ProtonSingleDispatchApplicationGuard())
+        .addInterceptor { chain ->
+            ProtonSingleDispatchNetworkGuard().intercept(object : Interceptor.Chain by chain {
+                override fun proceed(request: Request) = exchange(request)
+            })
+        }.build()
 
     @Test fun lostResponseRequiresEmptyUidAndEveryExactAbsenceUnderCurrentRights() = runTest {
         for (mode in listOf("lost", "child-present", "unknown", "foreign-id", "foreign-calendar", "growth", "revoked", "logout")) {

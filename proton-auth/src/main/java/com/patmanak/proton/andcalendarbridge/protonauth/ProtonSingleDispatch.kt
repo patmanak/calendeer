@@ -178,8 +178,9 @@ internal class ProtonSingleDispatchApplicationGuard : Interceptor {
         val personal = request.tag(ProtonPersonalEditV2DispatchAttempt::class.java)
         val series = request.tag(ProtonSeriesEditV3DispatchAttempt::class.java)
         val deletion = request.tag(ProtonDeleteDispatchAttempt::class.java)
+        val seriesDeletion = request.tag(ProtonEntireSeriesDeleteDispatchAttempt::class.java)
         val guest = request.tag(ProtonGuestCalendarDispatchAttempt::class.java)
-        if (listOf(attempt, update, personal, series, deletion, guest).count { it != null } > 1) throw ProtonSingleDispatchDenied()
+        if (listOf(attempt, update, personal, series, deletion, seriesDeletion, guest).count { it != null } > 1) throw ProtonSingleDispatchDenied()
         if (attempt != null) {
             if (!attempt.enter(request)) throw ProtonSingleDispatchDenied()
         } else if (update != null) {
@@ -190,6 +191,8 @@ internal class ProtonSingleDispatchApplicationGuard : Interceptor {
             if (!series.enter(request)) throw ProtonSingleDispatchDenied()
         } else if (deletion != null) {
             if (!deletion.enter(request)) throw ProtonSingleDispatchDenied()
+        } else if (seriesDeletion != null) {
+            if (!seriesDeletion.enter(request)) throw ProtonSingleDispatchDenied()
         } else if (guest != null) {
             if (!guest.enter(request)) throw ProtonSingleDispatchDenied()
         } else if (request.method == "PUT" && request.url.isCreateEndpoint()) throw ProtonSingleDispatchDenied()
@@ -206,8 +209,9 @@ internal class ProtonSingleDispatchNetworkGuard : Interceptor {
         val personal = request.tag(ProtonPersonalEditV2DispatchAttempt::class.java)
         val series = request.tag(ProtonSeriesEditV3DispatchAttempt::class.java)
         val deletion = request.tag(ProtonDeleteDispatchAttempt::class.java)
+        val seriesDeletion = request.tag(ProtonEntireSeriesDeleteDispatchAttempt::class.java)
         val guest = request.tag(ProtonGuestCalendarDispatchAttempt::class.java)
-        if (listOf(attempt, update, personal, series, deletion, guest).count { it != null } > 1) throw ProtonSingleDispatchDenied()
+        if (listOf(attempt, update, personal, series, deletion, seriesDeletion, guest).count { it != null } > 1) throw ProtonSingleDispatchDenied()
         if (attempt != null) {
             if (!attempt.exchange(request)) throw ProtonSingleDispatchDenied()
         } else if (update != null) {
@@ -218,6 +222,8 @@ internal class ProtonSingleDispatchNetworkGuard : Interceptor {
             if (!series.exchange(request)) throw ProtonSingleDispatchDenied()
         } else if (deletion != null) {
             if (!deletion.exchange(request)) throw ProtonSingleDispatchDenied()
+        } else if (seriesDeletion != null) {
+            if (!seriesDeletion.exchange(request)) throw ProtonSingleDispatchDenied()
         } else if (guest != null) {
             if (!guest.exchange(request)) throw ProtonSingleDispatchDenied()
         } else if (request.method == "PUT" && request.url.isCreateEndpoint()) throw ProtonSingleDispatchDenied()

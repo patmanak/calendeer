@@ -2,8 +2,10 @@
 package com.patmanak.proton.andcalendarbridge.protonauth
 
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.json.*
 import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okio.BufferedSink
 
@@ -25,6 +27,52 @@ internal class ProtonDeleteDispatchAttempt(private val url: HttpUrl, payload: St
     private fun matches(request: Request) = request.method == "PUT" && request.url == url && request.body === body && body.isOneShot()
     override fun toString() = "ProtonDeleteDispatchAttempt(redacted)"
 }
+
+/** Process-local exchange permit for a sealed whole-series batch after durable claim. */
+internal class ProtonEntireSeriesDeleteDispatchAttempt(session: CatalogSession, sealed: ProtonSealedSeriesRemoval,
+    codec: ProtonEntireSeriesRemovalCodec, private val allowsTransport: () -> Boolean) {
+    private val sessionId = session.sessionId.id
+    private val url = "https://calendar-api.proton.me/calendar/v1/".toHttpUrl().newBuilder()
+        .addPathSegment(sealed.key.scope.calendar.value).addPathSegment("events").addPathSegment("sync").build()
+    init {
+        require(session.userId.id == sealed.key.scope.account.value && sessionId.isNotBlank())
+        require(url.pathSegments == listOf("calendar", "v1", sealed.key.scope.calendar.value, "events", "sync"))
+    }
+
+    private enum class State { NEW, ENTERED, EXCHANGED, CLOSED }
+
+    private val state = AtomicReference(State.NEW)
+    private val body = SingleDispatchBody(entireSeriesDeleteBytes(codec, sealed)) {
+        state.get() == State.EXCHANGED && allowsTransport()
+    }
+
+    fun request(): Request = Request.Builder().url(url).put(body)
+        .tag(ProtonEntireSeriesDeleteDispatchAttempt::class.java, this).build()
+    internal fun enter(request: Request) = advance(request, State.NEW, State.ENTERED)
+    internal fun exchange(request: Request) = advance(request, State.ENTERED, State.EXCHANGED) {
+        val authorization = request.headers.values("Authorization").singleOrNull() ?: return@advance false
+        request.headers.values("x-pm-uid").singleOrNull() == sessionId && authorization.startsWith("Bearer ") &&
+            authorization.removePrefix("Bearer ").isNotBlank()
+    }
+
+    private fun advance(request: Request, expected: State, next: State, qualified: () -> Boolean = { true }): Boolean {
+        if (!matches(request) || !state.compareAndSet(expected, State.CLOSED) || !qualified() || !transportAllowed(allowsTransport))
+            return false
+        state.set(next)
+        return true
+    }
+
+    private fun matches(request: Request) = request.method == "PUT" && request.url == url && request.body === body &&
+        request.tag(ProtonEntireSeriesDeleteDispatchAttempt::class.java) === this
+    override fun toString() = "ProtonEntireSeriesDeleteDispatchAttempt(redacted)"
+}
+
+private fun entireSeriesDeleteBytes(codec: ProtonEntireSeriesRemovalCodec, sealed: ProtonSealedSeriesRemoval): ByteArray = try {
+    // Opening checks the sealed scope, ordered revisions and exact delete-only request before reconstructing canonical bytes.
+    val payload = codec.open(sealed).request.toString()
+    deleteBounded(payload)
+    payload.toByteArray(Charsets.UTF_8)
+} catch (_: Exception) { throw ProtonSingleDispatchDenied() }
 
 internal fun deleteOnlyBytes(payload: String): ByteArray = try {
     deleteBounded(payload); require(UniqueJsonKeys(payload).validate())
