@@ -212,16 +212,22 @@ An incomplete family, duplicate slot, unqualified personal row or changed master
 holds the request.
 
 The plaintext transformation checks the signed master against the enumerated
-base and preserves the existing property bytes while adding one EXDATE. This
-stage precedes signing and produces no transport request. Dispatch requires a
+base and preserves the existing property bytes while adding one EXDATE. The
+remainder check verifies the exact exclusion on the signed master and every
+surviving sibling revision. A removed detached object also needs structured
+absence evidence for its ID. Dispatch requires a
 fresh complete family, a sealed request with every operation, independent
 readback after an uncertain outcome, and exact Android tombstone acknowledgement.
 
 The read-only removal adapter verifies signed event content and recurrence metadata
 for every member, then enumerates the UID again. Whole-series preparation also
 rechecks every revision and the writable calendar context before sealing the ordered
-operations. A mixed response maps each indexed result back to its frozen event.
+operations. A second qualification checks the same ordered revisions and
+calendar context against the sealed batch. A one-exchange permit binds the
+batch to that calendar and its authenticated session. A mixed response maps each
+indexed result back to its frozen event.
 After an uncertain outcome, the inspector requires an empty UID family before and
 after the individual absence checks, and the same access context at both ends.
-These observations cannot lock the server against concurrent edits. Dispatch,
-durable claims and native tombstone acknowledgement for series remain outstanding.
+These observations cannot lock the server against concurrent edits. Connecting
+the batch to the worker, durable claims and native tombstone acknowledgement
+for series remain outstanding.

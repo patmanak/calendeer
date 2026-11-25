@@ -45,6 +45,8 @@ class ProtonSeriesEditPatchTest {
         val patched = ProtonSharedTextPatcher.addExcludedSlot(input, old, plan)
         assertEquals(input.clearShared, patched.clearShared.replace("EXDATE:20261018T090000Z\r\n", ""))
         assertEquals(input.encryptedShared, patched.encryptedShared)
+        assertTrue(patched.clearShared.contains("SEQUENCE:7\r\n"))
+        assertTrue(patched.clearShared.contains("DTSTAMP:20261016T120000Z\r\n"))
         refused { ProtonSharedTextPatcher.addExcludedSlot(parts(), old, plan) }
         refused { ProtonSharedTextPatcher.addExcludedSlot(input, old.copy(revision = Revision("later")), plan) }
     }

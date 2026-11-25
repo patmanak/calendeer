@@ -188,6 +188,39 @@ internal class ProtonCreatedEventReadback(private val sessions: CatalogSessionSo
           catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
     }
 
+    /** Check the exact signed exclusion and surviving siblings. A deleted detached row
+     * additionally requires structured absence from the dedicated deletion reader.
+     */
+    suspend fun inspectSingleSeriesRemainder(session: CatalogSession, scope: CalendarScope, base: RemoteChange.Upsert,
+        frozen: SeriesRemovalPlan, bootstrapHash: String, checkpoint: suspend () -> Unit): RemoteChange.Upsert? {
+        return try {
+            val verify = removalVerifier ?: return null
+            val original = freezeSeriesRemovalMaster(base)
+            val uid = requireNotNull(original.content.recurrence).uid
+            require(session.userId.id == scope.account.value && frozen.family.lastOrNull() == (original.eventId to original.revision))
+            suspend fun check() {
+                checkpoint()
+                checkSession(session, scope)
+                checkpoint()
+            }
+            check()
+            val bootstrap = events.bootstrap(session, scope.calendar.value)
+            check()
+            if (ProtonSimpleEventUpdate.hash(bootstrap.toString()) != bootstrapHash) return null
+            val row = remote.event(session, scope.calendar.value, original.eventId.value)
+            check()
+            if (row.string("CalendarID") != scope.calendar.value || row.string("ID") != original.eventId.value ||
+                row.string("UID") != uid) return null
+            val master = verify.verify(session, scope.calendar.value, bootstrap, row, uid) ?: return null
+            check()
+            if (master.revision != row.revision(bootstrap)) return null
+            val observed = inspectSeriesRemoval(session, scope, master, SeriesRemovalTarget.Entire, bootstrapHash, ::check)
+                ?: return null
+            master.takeIf { frozen.matchesSingleRemovalRemainder(original, master, observed) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+          catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+    }
+
     /** A short terminal page is mandatory. An already ambiguous family is refused immediately. */
     suspend fun uidFamily(session: CatalogSession, scope: CalendarScope, uid: String, maximum: Int,
         rejectMultiple: Boolean = false, checkpoint: suspend () -> Unit): Set<String>? {

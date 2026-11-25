@@ -19,6 +19,23 @@ class SeriesRemovalPlan internal constructor(
     override fun toString() = "SeriesRemovalPlan(REDACTED)"
 }
 
+/** Recognize exactly the remaining family of a single removal after signed reads.
+ * The caller separately establishes authoritative absence for any deleted object.
+ */
+fun SeriesRemovalPlan.matchesSingleRemovalRemainder(base: RemoteChange.Upsert, master: RemoteChange.Upsert,
+    observed: SeriesRemovalPlan): Boolean {
+    val original = base.eventId to base.revision
+    if (family.lastOrNull() != original || deletions.size > 1 || deletions.any { it == original } ||
+        (updatedMaster == null && deletions.isEmpty()) || observed.family != observed.deletions ||
+        observed.updatedMaster != null || master.eventId != base.eventId) return false
+    val replacement = updatedMaster
+    if (replacement == null) {
+        if (master != base) return false
+    } else if (replacement.eventId != base.eventId || replacement.revision != base.revision ||
+        master.revision == base.revision || master.content != replacement.content) return false
+    return observed.family == family.dropLast(1).filterNot { it in deletions } + (master.eventId to master.revision)
+}
+
 /** Immutable master for asynchronous family reads, retaining existing exclusions. */
 fun freezeSeriesRemovalMaster(base: RemoteChange.Upsert): RemoteChange.Upsert {
     val content = freezePersonalEditContent(base.content)

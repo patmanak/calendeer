@@ -202,7 +202,7 @@ internal object ProtonSharedTextPatcher {
         } catch (_: Exception) { throw ProtonPersonalPatchException() }
     }
 
-    /** Apply the EXDATE component transformation before timestamping, signing and sealing. */
+    /** Apply the EXDATE component transformation before signing and sealing. */
     fun addExcludedSlot(original: ProtonEventTextParts, base: RemoteChange.Upsert, plan: SeriesRemovalPlan): ProtonEventTextParts {
         try {
             budget(original.clearShared, original.encryptedShared)

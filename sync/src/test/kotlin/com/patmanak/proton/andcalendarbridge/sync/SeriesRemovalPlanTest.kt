@@ -68,4 +68,21 @@ class SeriesRemovalPlanTest {
         assertEquals(listOf(RecurrencePoint.Timed(next)), timedPlan(next)?.updatedMaster?.content?.recurrence?.excludedDates)
         assertNull(timedPlan(start.plusSeconds(86400)))
     }
+
+    @Test fun readbackRequiresTheExactExclusionAndUnchangedOtherMembers() {
+        val sibling = child.copy(eventId = EventId("sibling"), content = child.content.copy(
+            recurrence = EventRecurrence("family", original = day(3))))
+        val frozen = requireNotNull(plan(family = rows + sibling, observedIds = ids + sibling.eventId))
+        val after = requireNotNull(frozen.updatedMaster).copy(revision = Revision("confirmed"))
+        fun observed(master: RemoteChange.Upsert, vararg children: RemoteChange.Upsert): SeriesRemovalPlan =
+            requireNotNull(seriesRemovalPlan(master, listOf(master.eventId) + children.map { it.eventId },
+                listOf(master) + children, SeriesRemovalTarget.Entire))
+        assertTrue(frozen.matchesSingleRemovalRemainder(master, after, observed(after, sibling)))
+        assertFalse(frozen.matchesSingleRemovalRemainder(master, after, observed(after, sibling, child)))
+        assertFalse(frozen.matchesSingleRemovalRemainder(master, after, observed(after, sibling.copy(revision = Revision("edited")))))
+        val wrongSlot = after.copy(content = after.content.copy(recurrence = after.content.recurrence!!.copy(excludedDates = listOf(day(0), day(1)))))
+        assertFalse(frozen.matchesSingleRemovalRemainder(master, wrongSlot, observed(wrongSlot, sibling)))
+        val stale = after.copy(revision = master.revision)
+        assertFalse(frozen.matchesSingleRemovalRemainder(master, stale, observed(stale, sibling)))
+    }
 }
