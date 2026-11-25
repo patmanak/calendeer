@@ -497,6 +497,27 @@ class AndroidCalendarProjection(context: Context,
         captureSimpleSnapshot(scope, base, deleted = false)
     }
 
+    override suspend fun captureOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? {
+        val caller = kotlinx.coroutines.currentCoroutineContext()
+        return operation { readNativeGuestEdit(scope, base, checkActive = caller::ensureActive) }
+    }
+
+    override suspend fun acknowledgeOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert,
+        expected: EventContent, verified: RemoteChange.Upsert, nonce: String?): OwnedEventWitness? {
+        val caller = kotlinx.coroutines.currentCoroutineContext()
+        return operation {
+            readNativeGuestEdit(scope, base, expected, verified, nonce, caller::ensureActive)?.let {
+                OwnedEventWitness(it.calendarRow, it.eventRow, verified.revision)
+            }
+        }
+    }
+
+    override suspend fun inspectGuestAcknowledgement(scope: CalendarScope, eventId: EventId, revision: Revision,
+        nonce: String): OwnedEventWitness? {
+        val caller = kotlinx.coroutines.currentCoroutineContext()
+        return operation { inspectNativeGuestAcknowledgement(scope, eventId, revision, nonce, caller::ensureActive) }
+    }
+
     override suspend fun captureOwnedPersonalEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = operation {
         captureSimpleSnapshot(scope, base, deleted = false, personal = true)
     }

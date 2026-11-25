@@ -19,6 +19,8 @@ class GuestRecipientChangeTest {
         assertEquals(GuestRecipientChange.Request(guest), guestOnlyChange(source, draft))
         assertNull(guestOnlyChange(source.copy(guestOrganizerEditorEligible = false), draft))
         assertNull(guestOnlyChange(source, draft.copy(title = "Concurrent title")))
+        assertNull(guestOnlyChange(source, draft.copy(details = EventDetails(attendees =
+            listOf(guest.copy(person = EventPerson("guest@@example.test")))))))
         val verified = RemoteChange.Upsert(source.eventId, Revision("after"),
             draft.copy(details = EventDetails(organizer = organizer, attendees = listOf(guest))),
             guestOrganizerEditorEligible = true)

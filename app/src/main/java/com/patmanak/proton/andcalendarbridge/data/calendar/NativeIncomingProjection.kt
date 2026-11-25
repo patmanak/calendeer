@@ -119,7 +119,7 @@ internal fun AndroidCalendarProjection.applyInternal(intent: ProjectionIntent, s
             operations += if (existing == null) ContentProviderOperation.newInsert(uri).withValues(values).build()
             else ContentProviderOperation.newUpdate(uri).withSelection(identity.sql, identity.args)
                 .withValues(values).withExpectedCount(1).build()
-            replaceDetails(operations, account, existing, eventOperation, change.content)
+            replaceDetails(operations, account, existing, eventOperation, change.content, change.qualifiedGuestEditor())
         }
         is RemoteChange.Deleted -> {
             // The store retains the master association after its Provider row disappears.

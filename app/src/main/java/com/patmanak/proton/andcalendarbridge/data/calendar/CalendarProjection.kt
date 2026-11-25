@@ -142,6 +142,16 @@ interface CalendarProjection {
     suspend fun inspectOwnedEvent(scope: CalendarScope, eventId: EventId, revision: Revision): OwnedEventWitness? = null
     /** Snapshot only; no acknowledgement or upload. Unsupported/changed rows are left untouched. */
     suspend fun captureOwnedSimpleEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = null
+    /** Observe a single guest-only change on a dirty ordinary row, using the signed organizer base. */
+    suspend fun captureOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = null
+
+    /** Advance only the exact dirty draft, or witness the exact clean verified projection after replay. */
+    suspend fun acknowledgeOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert,
+        expected: EventContent, verified: RemoteChange.Upsert, nonce: String? = null): OwnedEventWitness? = null
+
+    /** Inspect a previously written acknowledgement marker while preserving later native edits. */
+    suspend fun inspectGuestAcknowledgement(scope: CalendarScope, eventId: EventId, revision: Revision,
+        nonce: String): OwnedEventWitness? = null
     /** Known personal metadata and exact unchanged reminders only; assertion-only observation. */
     suspend fun captureOwnedPersonalEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = null
     /** Explicit master-series observation only; no remote family proof, preparation or ACK. */

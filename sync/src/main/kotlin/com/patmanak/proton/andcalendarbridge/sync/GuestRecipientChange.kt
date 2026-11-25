@@ -76,6 +76,6 @@ private val guestDomainLabel = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9
 private fun supportedGuestMailbox(address: String): Boolean {
     val local = address.substringBefore('@')
     val domain = address.substringAfter('@')
-    return address.length <= 254 && local.length <= 64 && local.matches(guestLocalPart) &&
+    return address.length <= 254 && address.count { it == '@' } == 1 && local.length <= 64 && local.matches(guestLocalPart) &&
         '.' in domain && domain.split('.').all { it.matches(guestDomainLabel) }
 }

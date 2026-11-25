@@ -47,10 +47,12 @@ internal fun AndroidCalendarProjection.eventValues(change: RemoteChange.Upsert, 
     putNull(Events.SYNC_DATA3)
     put(Events.STATUS, Events.STATUS_CONFIRMED)
     val details = change.content.details
-    put(Events.HAS_ATTENDEE_DATA, if (details?.organizer != null || !details?.attendees.isNullOrEmpty()) 1 else 0)
+    val guestEditor = change.qualifiedGuestEditor()
+    put(Events.HAS_ATTENDEE_DATA, if (guestEditor || details?.organizer != null || !details?.attendees.isNullOrEmpty()) 1 else 0)
     val organizer = details?.organizer
     val personalOwner = knownPersonalEvent(change.content) || change.qualifiedSeriesEditor()
     when {
+        guestEditor -> put(Events.ORGANIZER, account.name)
         organizer != null -> put(Events.ORGANIZER, organizer.email)
         personalOwner -> put(Events.ORGANIZER, account.name)
         else -> putNull(Events.ORGANIZER)
@@ -59,8 +61,8 @@ internal fun AndroidCalendarProjection.eventValues(change: RemoteChange.Upsert, 
     // synthetic self-attendee on insert and is forbidden on event updates. Our owned
     // calendar's opaque owner name cannot match an attendee email, so no RSVP is inferred.
     // AOSP clients also check this event-level permission before opening their editor.
-    // Use only the local calendar's opaque label; no participant is synthesized.
-    put(Events.IS_ORGANIZER, if (personalOwner) 1 else 0)
+    // The organizer editor uses the same opaque label as the calendar owner.
+    put(Events.IS_ORGANIZER, if (personalOwner || guestEditor) 1 else 0)
     put(Events.GUESTS_CAN_MODIFY, 0)
     put(Events.GUESTS_CAN_INVITE_OTHERS, 0)
     put(Events.GUESTS_CAN_SEE_GUESTS, 0)
@@ -126,7 +128,7 @@ internal fun AndroidCalendarProjection.eventValues(change: RemoteChange.Upsert, 
 
 /** Child rows have no ownership marker; the parent assertions above guard this whole batch. */
 internal fun AndroidCalendarProjection.replaceDetails(operations: ArrayList<ContentProviderOperation>, account: Account,
-    eventId: Long?, eventOperation: Int, content: EventContent) {
+    eventId: Long?, eventOperation: Int, content: EventContent, guestEditor: Boolean = false) {
     val remindersUri = syncUri(Reminders.CONTENT_URI, account)
     val attendeesUri = syncUri(Attendees.CONTENT_URI, account)
     if (eventId != null) {
@@ -167,7 +169,9 @@ internal fun AndroidCalendarProjection.replaceDetails(operations: ArrayList<Cont
         }, if (attendee.person.email.equals(details.organizer?.email, ignoreCase = true))
             Attendees.RELATIONSHIP_ORGANIZER else Attendees.RELATIONSHIP_ATTENDEE)
     }
-    details.organizer?.takeIf { organizer -> details.attendees.none {
+    // Etar uses an organizer child to override the event's owner label. For attested
+    // organizer edits the authoritative organizer stays in the signed event data.
+    details.organizer?.takeIf { organizer -> !guestEditor && details.attendees.none {
         it.person.email.equals(organizer.email, ignoreCase = true)
     } }?.let { addPerson(it, Attendees.TYPE_NONE, Attendees.ATTENDEE_STATUS_NONE, Attendees.RELATIONSHIP_ORGANIZER) }
 }

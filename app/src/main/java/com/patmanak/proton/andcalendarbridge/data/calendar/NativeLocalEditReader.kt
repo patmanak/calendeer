@@ -93,9 +93,13 @@ internal fun AndroidCalendarProjection.captureSimpleSnapshot(scope: CalendarScop
         ::syncUri, ::requirePermissions, ::fail) ?: return null
     // An already verified historical series receipt can finish against the exact local profile
     // its original reader admitted, including a label supplied by the native editor.
+    // The guest editor advertises attendee support even with an empty attendee table.
+    // Personal capture still asserts that the table is empty in the same batch.
+    val guestEditor = base.qualifiedGuestEditor() && values.getAsInteger(Events.HAS_ATTENDEE_DATA) == 1
+    val ownerValues = if (guestEditor) ContentValues(values).apply { put(Events.HAS_ATTENDEE_DATA, 0) } else values
     val personalOwner = if (personal) (!series || acknowledgement != null || verifiedSeriesContent != null || base.qualifiedSeriesEditor()) &&
-        knownPersonalOwner(values, account, personalBase)
-        else simplePersonalOwner(values, account, base.content)
+        knownPersonalOwner(ownerValues, account, personalBase)
+        else simplePersonalOwner(ownerValues, account, base.content)
     if (verifiedSeriesContent != null && !personalOwner) return null
     val seriesSnapshot = if (series) nativeCreateSeriesSnapshot(values, false) { logical, _ ->
         readSimpleTime(logical, personalAllDayUtcAlias = true)
@@ -107,7 +111,7 @@ internal fun AndroidCalendarProjection.captureSimpleSnapshot(scope: CalendarScop
         Events.SELF_ATTENDEE_STATUS, Events.ACCESS_LEVEL)
     if (emptyFlags.any { if (personal && it == Events.HAS_ALARM)
             values.getAsInteger(it) !in 0..1
-            else !simplePersonalFlag(values, it, personalOwner) } ||
+            else !simplePersonalFlag(if (personalOwner) ownerValues else values, it, personalOwner) } ||
         values.getAsInteger(Events.STATUS) != Events.STATUS_CONFIRMED ||
         values.getAsInteger(Events.AVAILABILITY) != Events.AVAILABILITY_BUSY) return null
     val expectedColor = base.content.colorRgb?.or(0xFF000000.toInt())
