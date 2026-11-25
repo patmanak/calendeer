@@ -18,10 +18,6 @@ commit `83bbd6a15b0aaa135e424fb5ac195c0a52929b4f` (release/2.34.0):
   `https://calendar-api.proton.me/`.
 - Core's login response supplies session scopes; the adapter preserves them
   through second factor and refresh instead of inventing requested scopes.
-- Calendar Bridge uses its own `Other_0.1.0+andcalendarbridge` client header and
-  user agent, with an exact validator adapted from Contako. It does not copy the
-  official app identity. Source inspection and local validation cannot establish
-  that Proton accepts this client identity; that requires live qualification.
 
 Authenticated identity is deliberately separate from Calendar readiness.
 [BootstrapCalendarUseCase](https://github.com/ProtonMail/android-calendar/blob/83bbd6a15b0aaa135e424fb5ac195c0a52929b4f/app/src/main/java/me/proton/android/calendar/domain/usecase/BootstrapCalendarUseCase.kt)
@@ -34,28 +30,32 @@ This login integration unlocks existing account keys. It does not import account
 setup, recovery, password changes or automatic calendar/background worker startup.
 Protocol changes remain inside the adapter module.
 
-## Proton Drive SDK comparison
+## Third-party application identity
 
-Proton's Drive integration guidance calls for an honest version header,
-official service endpoints, and clear third-party disclosure where credentials
-are entered. The developer guide describes Drive's own header format and the
-SDK's authentication boundary. The format is specific to Drive. [Drive SDK
-integration guidance](https://github.com/ProtonDriveApps/sdk#usage-guidelines-for-personal-projects)
+The Proton Drive SDK guidance, reviewed on 2026-11-25, requires third-party
+clients to identify the actual application and build in `x-pm-appversion` and
+to use Proton's official Drive endpoints. Drive documents the pattern
+`external-drive-{name}@{semver}-{channel}+{suffix}`, with optional release
+channel and build metadata. Its CLI documentation reserves `cli-drive` for
+Proton releases and documents a separate convention for repackaging. [Drive SDK
+guidance](https://github.com/ProtonDriveApps/sdk#usage-guidelines-for-personal-projects) ·
+[Drive CLI identification](https://github.com/ProtonDriveApps/sdk/tree/main/cli#application-identification-x-pm-appversion)
 
-The Drive CLI delegates sign-in to the browser and stores the session in the OS
-secret store. Its account client is wired separately from the Drive SDK. For
-third-party builds of the CLI, the account client uses Drive's external client
-identifier. A browser-based Calendar equivalent would need evidence of a
-Calendar client identity and of the granted Calendar and Mail scopes.
-[CLI authentication](https://github.com/ProtonDriveApps/sdk/tree/main/cli#authentication) ·
-[Account composition](https://github.com/ProtonDriveApps/sdk/blob/main/cli/src/api/index.ts) ·
-[Drive CLI client identity](https://github.com/ProtonDriveApps/sdk/blob/main/cli/src/config.ts)
+The public Android and web Calendar sources reviewed show Proton's own client
+configuration. The review found no published Calendar equivalent of Drive's
+third-party header convention or registration process. [Android Calendar
+configuration](https://github.com/ProtonMail/android-calendar/blob/83bbd6a15b0aaa135e424fb5ac195c0a52929b4f/app/src/main/java/me/proton/android/calendar/di/ApplicationModule.kt) ·
+[Web client configuration](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/constants.ts)
 
-Calendeer already uses its own client identity, Proton Core for SRP and TOTP,
-and Android Keystore-backed local protection. The next improvements are a
-third-party disclosure at sign-in and an app-version header derived from the
-installed build. Changing the header requires a fresh sign-in and a retained
-session check against Calendar. A refresh regression test should cover a stale
-session snapshot arriving after token rotation. The existing lease check
-compares logout and generation state. The refresh also needs to recognize
-an already rotated token pair.
+Calendeer calls `calendar-api.proton.me` with `Other_0.1.0+andcalendarbridge`
+as its `x-pm-appversion` and `CalendarBridge/0.1.0 (Android)` as its user
+agent. The client validates its own header exactly. The test account reached
+the live Calendar catalogue with this identity. That establishes compatibility
+for the tested build and operation. [Validation](../VALIDATION.md)
+
+Calendeer can apply the same versioning principle by deriving the numeric
+version in both headers from the APK build, while retaining its existing
+client identifier. The network factory currently fixes it at `0.1.0` even when
+the APK advertises a different version. Before changing the value, check the
+header on an actual request in a host test and verify the intended Calendar
+operations with the test account.
