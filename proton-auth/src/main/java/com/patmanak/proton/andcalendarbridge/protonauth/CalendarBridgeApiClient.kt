@@ -30,8 +30,9 @@ class CalendarBridgeApiClient private constructor(
         const val THIRD_PARTY_PRODUCT_PREFIX: String = "Other_"
         const val CALENDAR_BRIDGE_METADATA: String = "+andcalendarbridge"
         private val RELEASE_VERSION = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+$")
+        private val NUMERIC_VERSION_PREFIX = Regex("^[0-9]+(?:\\.[0-9]+){0,2}")
 
-        internal fun identityForReleaseVersion(releaseVersion: String): String {
+        private fun identityForReleaseVersion(releaseVersion: String): String {
             require(RELEASE_VERSION.matches(releaseVersion))
             return "$THIRD_PARTY_PRODUCT_PREFIX$releaseVersion$CALENDAR_BRIDGE_METADATA"
         }
@@ -39,9 +40,14 @@ class CalendarBridgeApiClient private constructor(
         fun forReleaseVersion(
             releaseVersion: String,
             onForceUpdate: () -> Unit = {},
-        ): CalendarBridgeApiClient {
-            identityForReleaseVersion(releaseVersion)
-            return CalendarBridgeApiClient(releaseVersion, onForceUpdate)
+        ): CalendarBridgeApiClient = CalendarBridgeApiClient(releaseVersion, onForceUpdate)
+
+        internal fun forAndroidVersionName(versionName: String): CalendarBridgeApiClient {
+            val numericPrefix = requireNotNull(NUMERIC_VERSION_PREFIX.find(versionName)).value
+            val components = numericPrefix.split('.')
+            // Keep the qualified three-component format for debug and release builds.
+            val releaseVersion = (components + listOf("0", "0")).take(3).joinToString(".")
+            return forReleaseVersion(releaseVersion)
         }
     }
 }
@@ -50,15 +56,8 @@ class CalendarBridgeApiClient private constructor(
  * Proton Core's stock validator accepts only Proton's `product@version` grammar. This adapter instead
  * uses the generic third-party form and keeps this exception deliberately exact.
  */
-class CalendarBridgeClientVersionValidator private constructor(
+internal class CalendarBridgeClientVersionValidator(
     private val expectedIdentity: String,
 ) : ClientVersionValidator {
     override fun validate(versionName: String?): Boolean = versionName == expectedIdentity
-
-    companion object {
-        fun forReleaseVersion(releaseVersion: String): CalendarBridgeClientVersionValidator =
-            CalendarBridgeClientVersionValidator(
-                CalendarBridgeApiClient.identityForReleaseVersion(releaseVersion),
-            )
-    }
 }

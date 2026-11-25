@@ -101,12 +101,11 @@ internal object ProtonGateCNetworkFactory {
         sessionCoordinator: ProtonCoreSessionCoordinator,
         humanVerification: GateCHumanVerificationHooks = GateCHumanVerificationHooks.FailClosed,
     ): GateCNetworkGraph {
-        val releaseVersion = "0.1.0"
-        val client = CalendarBridgeApiClient.forReleaseVersion(releaseVersion)
-        val validator = CalendarBridgeClientVersionValidator.forReleaseVersion(releaseVersion)
-        check(validator.validate(client.appVersionHeader))
-
         val appContext = context.applicationContext
+        @Suppress("DEPRECATION") // Also used on API 31–32.
+        val packageInfo = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+        val client = CalendarBridgeApiClient.forAndroidVersionName(requireNotNull(packageInfo.versionName))
+        val validator = CalendarBridgeClientVersionValidator(client.appVersionHeader)
         val dispatcherProvider = DefaultDispatcherProvider()
         val scopeProvider = DefaultCoroutineScopeProvider(dispatcherProvider)
         val baseUrl = PRIMARY_API_BASE_URL.toHttpUrl()

@@ -47,15 +47,15 @@ third-party header convention or registration process. [Android Calendar
 configuration](https://github.com/ProtonMail/android-calendar/blob/83bbd6a15b0aaa135e424fb5ac195c0a52929b4f/app/src/main/java/me/proton/android/calendar/di/ApplicationModule.kt) ·
 [Web client configuration](https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/constants.ts)
 
-Calendeer calls `calendar-api.proton.me` with `Other_0.1.0+andcalendarbridge`
-as its `x-pm-appversion` and `CalendarBridge/0.1.0 (Android)` as its user
-agent. The client validates its own header exactly. The test account reached
-the live Calendar catalogue with this identity. That establishes compatibility
-for the tested build and operation. [Validation](../VALIDATION.md)
+Calendeer calls `calendar-api.proton.me` with `Other_<version>+andcalendarbridge`
+as its `x-pm-appversion` and `CalendarBridge/<version> (Android)` as its user
+agent. Both headers use the installed APK's `versionName`. They take up to
+three leading numeric components, pad abbreviated versions with zeros and
+omit suffixes such as `-dev`, `-rc1` and build metadata. For example, the
+`0.1.0-dev` APK still reports `Other_0.1.0+andcalendarbridge`. The validator
+expects the exact header generated for the installed APK.
 
-Calendeer can apply the same versioning principle by deriving the numeric
-version in both headers from the APK build, while retaining its existing
-client identifier. The network factory currently fixes it at `0.1.0` even when
-the APK advertises a different version. Before changing the value, check the
-header on an actual request in a host test and verify the intended Calendar
-operations with the test account.
+Host tests check both headers on a Proton Core request to a local server.
+On the test phone, a debug APK with `versionName=0.1.1-rc1` loaded the live
+Calendar catalogue using the retained test session. The earlier `0.1.0`
+catalogue check is part of the [baseline validation](../VALIDATION.md).

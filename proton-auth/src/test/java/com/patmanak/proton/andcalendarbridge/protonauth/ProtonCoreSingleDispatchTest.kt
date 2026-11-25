@@ -87,7 +87,8 @@ class ProtonCoreSingleDispatchTest {
         withServer { server ->
             server.enqueue(MockResponse().setBody("synthetic-response"))
             val attempt = ProtonSingleDispatchAttempt(server.url("/calendar/v1/synthetic/events/sync"), singleCreateFixture)
-            val result = manager(server, SyntheticSessions()).invoke(forceNoRetryOnConnectionErrors = true) { api ->
+            val manager = manager(server, SyntheticSessions(), versionName = "0.7.4-rc1+test")
+            val result = manager.invoke(forceNoRetryOnConnectionErrors = true) { api ->
                 api.create(attempt.requestBody, attempt).use { it.string() }
             }
             assertEquals("synthetic-response", result.valueOrThrow)
@@ -95,12 +96,34 @@ class ProtonCoreSingleDispatchTest {
             val request = server.takeRequest()
             assertEquals(singleCreateFixture, request.body.readUtf8())
             assertEquals("application/json; charset=utf-8", request.getHeader("Content-Type"))
-            assertEquals(CalendarBridgeApiClient.forReleaseVersion("0.1.0").appVersionHeader, request.getHeader("x-pm-appversion"))
+            assertEquals("Other_0.7.4+andcalendarbridge", request.getHeader("x-pm-appversion"))
+            assertEquals("CalendarBridge/0.7.4 (Android)", request.getHeader("User-Agent"))
         }
     }
 
-    private fun manager(server: MockWebServer, sessions: SyntheticSessions): ApiManagerImpl<FixtureApi> {
-        val client = CalendarBridgeApiClient.forReleaseVersion("0.1.0")
+    @Test fun androidVersionNamesPreserveTheQualifiedIdentityFormat() {
+        val fixtures = mapOf(
+            "0.1.0-dev" to "0.1.0",
+            "1.5-rc1" to "1.5.0",
+            "2" to "2.0.0",
+        )
+        for ((versionName, numericVersion) in fixtures) {
+            val client = CalendarBridgeApiClient.forAndroidVersionName(versionName)
+            val validator = CalendarBridgeClientVersionValidator(client.appVersionHeader)
+            val expectedHeader = "Other_$numericVersion+andcalendarbridge"
+            assertEquals(expectedHeader, client.appVersionHeader)
+            assertEquals("CalendarBridge/$numericVersion (Android)", client.userAgent)
+            assertTrue(validator.validate(expectedHeader))
+            assertFalse(validator.validate("android-calendar@$numericVersion"))
+        }
+    }
+
+    private fun manager(
+        server: MockWebServer,
+        sessions: SyntheticSessions,
+        versionName: String = "0.1.0-dev",
+    ): ApiManagerImpl<FixtureApi> {
+        val client = CalendarBridgeApiClient.forAndroidVersionName(versionName)
         val backend = ProtonApiBackend(
             baseUrl = server.url("/").toString(), client = client,
             clientIdProvider = object : ClientIdProvider {
