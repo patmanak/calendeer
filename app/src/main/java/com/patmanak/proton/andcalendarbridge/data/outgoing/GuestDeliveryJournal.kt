@@ -65,6 +65,22 @@ internal class GuestDeliveryJournal(
             !admit(owner.scope)) return false
         val native = projection.inspectOwnedEvent(owner.scope, owner.eventId, evidence.revision) ?: return false
         if (native.revision != evidence.revision) return false
+        return markCompleted(expected, admit)
+    }
+
+    /** The coordinator holds its import lock and has committed the exact native ACK to the projection baseline. */
+    suspend fun completeAcknowledged(expected: GuestJournalRecord, evidence: GuestCalendarEvidence,
+        baseline: RemoteChange.Upsert, admit: (CalendarScope) -> Boolean): Boolean {
+        val owner = expected.owner
+        if (evidence.scope != owner.scope || evidence.event != owner.eventId || evidence.revision == owner.baseRevision ||
+            evidence.change != baseline || baseline.eventId != owner.eventId || baseline.revision != evidence.revision ||
+            expected.progress.phase != GuestDeliveryPhase.BOTH_PROVEN || expected.protectedProof != evidence.protectedProof)
+            return false
+        return markCompleted(expected, admit)
+    }
+
+    private suspend fun markCompleted(expected: GuestJournalRecord, admit: (CalendarScope) -> Boolean): Boolean {
+        val owner = expected.owner
         return transaction(owner.scope, admit, false) { db, check ->
             val sql = GuestAttemptSql(db, check)
             val (id, current) = sql.read(owner.scope, owner.id) ?: return@transaction false

@@ -711,6 +711,14 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
         return stagingMutation(intent.scope) { db -> localMutations.captureLocalEdit(db, intent) }
     }
 
+    internal suspend fun qualifyGuestAcknowledgement(intent: LocalEditIntent, verified: RemoteChange.Upsert? = null,
+        nativeAcknowledged: Boolean = false): Boolean =
+        stagingMutation(intent.scope) { db -> localMutations.guestAcknowledgementSource(db, intent, verified, nativeAcknowledged) }
+
+    internal suspend fun restoreGuestAcknowledgement(intent: LocalEditIntent, verified: RemoteChange.Upsert,
+        nativeAcknowledged: Boolean): Boolean =
+        stagingMutation(intent.scope) { db -> localMutations.restoreGuestAcknowledgement(db, intent, verified, nativeAcknowledged) }
+
     /** Retention only; no family-membership proof, preparation or dispatch authority. */
     suspend fun captureSeriesEdit(intent: LocalEditIntent): LocalEditIntent {
         val frozen = SeriesEditCandidate(intent).intent

@@ -35,13 +35,13 @@ internal class GuestDeliveryWorker(private val journal: GuestDeliveryJournal, pr
         val pendingRefusals = java.util.concurrent.ConcurrentHashMap.newKeySet<PersonalUpdateAttemptIdentity>()
     }
     suspend fun step(scope: CalendarScope, id: MutationId, admitWrite: (CalendarScope) -> Boolean,
-        admitEvidence: (CalendarScope) -> Boolean) {
+        admitEvidence: (CalendarScope) -> Boolean, currentDraft: suspend () -> Boolean = { true }) {
         val lock = scopeLocks[Math.floorMod(scope.hashCode(), scopeLocks.size)]
-        lock.withLock { stepLocked(scope, id, admitWrite, admitEvidence) }
+        lock.withLock { stepLocked(scope, id, admitWrite, admitEvidence, currentDraft) }
     }
 
     private suspend fun stepLocked(scope: CalendarScope, id: MutationId, admitWrite: (CalendarScope) -> Boolean,
-        admitEvidence: (CalendarScope) -> Boolean) {
+        admitEvidence: (CalendarScope) -> Boolean, currentDraft: suspend () -> Boolean) {
         val operation = currentCoroutineContext()
         operation.ensureActive()
         val row = journal.read(scope, id, admitEvidence) ?: return
@@ -60,9 +60,9 @@ internal class GuestDeliveryWorker(private val journal: GuestDeliveryJournal, pr
             GuestDeliveryPhase.MAIL_READY -> {
                 if (!active()) return
                 val mail = observe { transport.prepareMail(row) } ?: return
-                if (!journal.claimMail(row, writeLease)) return
+                if (!currentDraft() || !journal.claimMail(row, writeLease)) return
                 operation.ensureActive()
-                if (!active()) return
+                if (!active() || !currentDraft()) return
                 val time = observe { mail.send(::active) } ?: return
                 operation.ensureActive()
                 val unknown = row.advance(row.progress.claimMail()) ?: return

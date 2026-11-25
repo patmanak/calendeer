@@ -229,6 +229,7 @@ class ImportCoordinator(
             val frozen = access.read { store.localEdit(target, reference.eventId) } ?: return@withScopedEditOwner true
             intent = frozen
             if (frozen.id != reference.mutationId) return@withScopedEditOwner true
+            if (frozen.guestChange != null) return@withScopedEditOwner true
             if (!consent(frozen)) return@withScopedEditOwner false
             if (access.read { store.hasUnsupportedLegacyUpdates(target) }) return@withScopedEditOwner true
             val role = access.read { store.capturedHandoff(target, reference.eventId) }
@@ -244,6 +245,12 @@ class ImportCoordinator(
     }
 
     fun systemDeleteRunAdmission(target: CalendarScope): (CalendarScope) -> Boolean = deleteAdmission(target, true)
+    internal fun systemGuestRunAdmission(target: CalendarScope): (CalendarScope) -> Boolean =
+        editAdmission.captureRun(target, true, systemCreatesEnabled)
+
+    internal fun guestOperations(journal: com.patmanak.proton.andcalendarbridge.data.outgoing.GuestDeliveryJournal,
+        port: CalendarGuestDeliveryPort) =
+        ImportCoordinatorGuestOperations(this, store, projection, editAccess, journal, port, systemCreatesEnabled, ::refreshState)
     fun systemDeleteProofAdmission(target: CalendarScope): (CalendarScope) -> Boolean = deleteAdmission(target, false)
     fun systemDeleteEvidenceAdmission(target: CalendarScope): (CalendarScope) -> Boolean = systemTimeEvidenceAdmission(target)
 

@@ -75,6 +75,7 @@ class SystemCreateController(
     private val deleteRecovery: SystemTitleRecoveryController? = null,
     private val deleteUpdates: SystemUpdateController? = null,
     private val legacyUnsupported: suspend (CalendarScope) -> Boolean = { false },
+    private val guestUpdates: SystemUpdateController? = null,
 ) {
     private val context = context.applicationContext
     private val textSupportAvailable = textRecovery != null && textUpdates != null
@@ -249,6 +250,7 @@ class SystemCreateController(
         timeUpdates?.reset(target)
         personalRecovery?.reset(target)
         personalUpdates?.reset(target)
+        guestUpdates?.reset(target)
         deleteRecovery?.reset(target)
         deleteUpdates?.reset(target)
     }
@@ -277,6 +279,7 @@ class SystemCreateController(
                 val timeAdmission = if (timeSupportAvailable) imports.systemTimeRunAdmission(target) else null
                 val timeProofAdmission = if (timeSupportAvailable) imports.systemTimeProofAdmission(target) else null
                 val personalAdmission = if (personalSupportAvailable) imports.systemPersonalRunAdmission(target) else null
+                val guestAdmission = guestUpdates?.let { imports.systemGuestRunAdmission(target) }
                 val personalProofAdmission = if (personalSupportAvailable) imports.systemPersonalProofAdmission(target) else null
                 val deleteAdmission = if (deleteSupportAvailable) imports.systemDeleteRunAdmission(target) else null
                 val deleteProofAdmission = if (deleteSupportAvailable) imports.systemDeleteProofAdmission(target) else null
@@ -421,6 +424,10 @@ class SystemCreateController(
                 if (personal?.failed == true) operationFailed(AttentionStage.PERSONAL_UPDATE)
                 more = more || personal?.more == true
                 if (!active(target, epoch)) continue
+                val guests = guestUpdates?.run(target, network, fresh) { maySend() && guestAdmission?.invoke(target) == true }
+                if (guests?.failed == true) operationFailed(AttentionStage.GUEST_UPDATE)
+                more = more || guests?.more == true
+                if (!active(target, epoch)) continue
                 val deletes = if (deleteSupportAvailable) deleteUpdates?.run(target, network, fresh) {
                     maySend() && work.deletesEnabled(target) && deleteAdmission?.invoke(target) == true
                 } else null
@@ -440,7 +447,7 @@ class SystemCreateController(
     private enum class AttentionStage {
         OBSERVATION_SETUP, CREATE_POLICY, TEXT_POLICY, TIME_POLICY, DELETE_POLICY, TITLE_POLICY, TITLE_RECOVERY, TEXT_RECOVERY, TIME_RECOVERY, PERSONAL_RECOVERY, DELETE_RECOVERY,
         NATIVE_IDENTITY_UNSUPPORTED, IMPORTED_IDENTITY_UNRESOLVED, IMPORTED_CAPTURE_UNQUALIFIED,
-        CAPTURED_IDENTITY_UNRESOLVED, TITLE_UPDATE, TEXT_UPDATE, TIME_UPDATE, PERSONAL_UPDATE, DELETE_UPDATE, WORKER_FAILURE,
+        CAPTURED_IDENTITY_UNRESOLVED, TITLE_UPDATE, TEXT_UPDATE, TIME_UPDATE, PERSONAL_UPDATE, GUEST_UPDATE, DELETE_UPDATE, WORKER_FAILURE,
     }
 
     private fun reportAttention(stage: AttentionStage) {
@@ -457,6 +464,7 @@ class SystemCreateController(
             textUpdates?.localOwnerWillBeCaptured(target)
             timeUpdates?.localOwnerWillBeCaptured(target)
             personalUpdates?.localOwnerWillBeCaptured(target)
+            guestUpdates?.localOwnerWillBeCaptured(target)
         }
         if (deleted != false) deleteUpdates?.localOwnerWillBeCaptured(target)
     }

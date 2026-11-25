@@ -17,6 +17,45 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GuestDeliveryJournalDeviceTest {
+    @Test fun stopsBeforeClaimForAChangedDraftAndFinishesCalendarAfterMailAcceptance() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "test-guest-guard-" + UUID.randomUUID() + ".db"
+        val scope = CalendarScope(AccountId("fixture"), CalendarId("fixture"), 1)
+        val attempt = MutationId("request")
+        try {
+            TitleUpdateAttemptStore(context, dbName).use { store ->
+                val journal = store.guestJournal
+                assertTrue(journal.remember(GuestJournalRecord.prepared(scope, attempt, MutationId("owner"),
+                    EventId("event"), Revision("before"), "context", "mail", "calendar")) { true })
+                var draftCurrent = false
+                var mail = 0
+                var calendar = 0
+                val worker = GuestDeliveryWorker(journal, object : GuestDeliveryTransport {
+                    override suspend fun prepareMail(row: GuestJournalRecord) = GuestMailTransmission { mail++; 100L }
+                    override suspend fun prepareCalendar(row: GuestJournalRecord) = GuestCalendarTransmission {
+                        calendar++
+                        GuestCalendarSubmission.INSPECT
+                    }
+                    override suspend fun inspectCalendar(row: GuestJournalRecord) = "proof"
+                })
+                suspend fun step() = worker.step(scope, attempt, { true }, { true }) { draftCurrent }
+                step()
+                assertEquals(GuestDeliveryPhase.MAIL_READY, journal.read(scope, attempt) { true }?.progress?.phase)
+                assertEquals(0, mail)
+                draftCurrent = true
+                step()
+                draftCurrent = false
+                step()
+                step()
+                assertEquals(1, mail)
+                assertEquals(1, calendar)
+                assertEquals(GuestDeliveryPhase.BOTH_PROVEN, journal.read(scope, attempt) { true }?.progress?.phase)
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
     @Test fun lostResponseOrCancellationCannotRepeatMailOrCalendar() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "test-guest-delivery-" + UUID.randomUUID() + ".db"

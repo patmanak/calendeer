@@ -188,8 +188,21 @@ Android event. After the first Calendar response, inspection recovered the pendi
 operation without repeating either send. The recipient confirmed receiving two
 messages for the same synthetic event and supplied the second subject, which
 matched the expected cancellation prefix and event title.
-The device test invoked the organizer delivery path directly. Guest
-edits in Android calendar apps still require a connection to this path.
+The transport qualification invoked the organizer delivery path directly. The
+production worker now captures guest-only edits on eligible Android rows and
+uses the same delivery path. A complete editor-to-recipient journey through
+that worker still requires live qualification.
+
+The supported Android edit changes a single pending required Proton recipient
+on a simple UTC event with an authenticated organizer. Etar requires the native
+calendar owner label on the event to expose guest editing. Calendeer retains the
+verified organizer in the import store and uses it in the signed messages.
+
+The worker retains an encrypted readback bound to the frozen pair. Android
+stamps an acknowledgement on the exact edited row. Recovery can restore the
+import baseline from that stamp even after a newer native edit. Once Mail has
+accepted the message, the original Calendar operation remains bound to the
+same source revision. A later edit is retained for reconciliation.
 
 The Calendar reader checks every returned roster against the signed event. The
 complete roster and its deprecated projection can carry different optional

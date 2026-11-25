@@ -68,6 +68,49 @@ internal class ImportStoreLocalMutationSql(
         }
     }
 
+    fun guestAcknowledgementSource(db: SQLiteDatabase, intent: LocalEditIntent, verified: RemoteChange.Upsert?,
+        nativeAcknowledged: Boolean): Boolean {
+        val scope = intent.scope
+        val event = intent.base.eventId
+        val owner = readLocalEdit(db, scope, event) ?: return false
+        val sourceMatches = intent.guestChange != null && activeProjectionScope(db, scope) &&
+            acknowledgementFormatMatches(db, scope, intent.format) &&
+            directUpdateAcknowledgementBase(db, scope, event) &&
+            !hasForeignLocalPreparation(db, scope, event, null) &&
+            ordinaryUpdateAcknowledgement(db, intent, null) &&
+            readBaseline(db, scope, event)?.sameProjectionAs(intent.base) == true &&
+            owner == intent
+        if (!sourceMatches || intent.state == LocalEditState.PAUSED) return sourceMatches
+        if (verified == null || !guestReadbackMatches(intent.base, intent.content, verified)) return false
+        if (nativeAcknowledged) return true // Restore the already applied native baseline; requeue distinct observations below.
+        if (hasRawEventRow(db, "deferred_events", scope, event)) return false
+        val imported = stagedQuery(db, "SELECT payload FROM records WHERE scope=? AND event=?",
+            arrayOf(key(scope), event.value)).use { if (it.moveToFirst()) decodeChange(it.getString(0)) else null }
+        return imported.sameProjectionAs(verified)
+    }
+
+    fun restoreGuestAcknowledgement(db: SQLiteDatabase, intent: LocalEditIntent, verified: RemoteChange.Upsert,
+        nativeAcknowledged: Boolean): Boolean {
+        if (!guestReadbackMatches(intent.base, intent.content, verified) ||
+            !guestAcknowledgementSource(db, intent, verified, nativeAcknowledged))
+            return false
+        val event = intent.base.eventId
+        val scopeKey = key(intent.scope)
+        val newBase = encodeChange(verified)
+        val oldBase = encodeChange(intent.base)
+        val eventArgs = arrayOf(scopeKey, event.value)
+        retireRedundantUpdateProjection(db, intent, null)
+        check(db.update("projection_bases", ContentValues().apply { put("payload", newBase) },
+            "scope=? AND event=? AND payload=? AND representation IS NULL", eventArgs + oldBase) == 1)
+        check(db.delete("local_edits", "scope=? AND event=? AND mutation=? AND kind='UPDATE'", eventArgs + intent.id.value) == 1)
+        db.update("records", ContentValues().apply { put("payload", newBase); put("pending", 0) },
+            "scope=? AND event=? AND payload=?", eventArgs + oldBase)
+        db.update("records", ContentValues().apply { put("pending", 0) },
+            "scope=? AND event=? AND payload=?", eventArgs + newBase)
+        requeueDistinctUpdateObservation(db, intent, null, newBase)
+        return true
+    }
+
     fun ordinaryUpdateAcknowledgement(db: SQLiteDatabase, intent: LocalEditIntent,
         handoff: CapturedCreateHandoffFrame?): Boolean {
         val scope = intent.scope

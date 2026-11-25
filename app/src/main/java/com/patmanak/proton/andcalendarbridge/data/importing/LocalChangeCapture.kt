@@ -55,6 +55,7 @@ internal class LocalChangeCapture(
                 ?: return LocalEditCaptureResult.UNQUALIFIED
                 else projection.captureOwnedSimpleEdit(target, base)
                 ?: projection.captureOwnedPersonalEdit(target, base)
+                ?: projection.captureOwnedGuestEdit(target, base)
                 ?: return LocalEditCaptureResult.UNQUALIFIED
             if (!current()) return LocalEditCaptureResult.INACTIVE
             beforeNewOwner()

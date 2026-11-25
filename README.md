@@ -40,7 +40,8 @@ Screenshots use fictional account and calendar data.
 | Edit ordinary personal events | Create, edit and delete supported events. Editing covers title, description, location, date, time zone, personal reminders and colors from Proton’s palette. |
 | Edit a repeating event | Create or edit a whole personal daily series with 2–366 occurrences and an interval of 1–365 days. Whole-series edits require a series without individual exceptions and unambiguous times. |
 | Edit one occurrence | Choose “Only this event” in a supported personal daily series imported from Proton. You can edit the same date again or change a different date after the previous edit has synced. The other dates keep their values. This covers individual exceptions synced by Calendeer in series without guests or excluded dates. |
-| Delete a series or change guests | These changes stay on the phone and the affected calendar shows their status. Invitation and cancellation delivery are required for the 0.1 candidate and are still in development. |
+| Add or remove a guest | The sync worker supports one pending Proton guest on a qualified timed organizer event in UTC. The service delivery path has been tested. A full journey from an Android calendar editor remains part of 0.1 qualification. |
+| Delete a recurring series or occurrence | The local change stays on the phone and the affected calendar shows its status. |
 
 Changes can be captured offline. Background sync requests run hourly by default
 and Android controls when work runs. Settings offer intervals from 15 minutes to

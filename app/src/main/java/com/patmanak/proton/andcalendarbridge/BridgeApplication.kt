@@ -140,6 +140,12 @@ class BridgeApplication : Application() {
         CoordinatorSystemDeleteOperations(imports, titleAttempts.deleteJournal,
             ProtonAuthentication.deletions(this))
     }
+    private val guestUpdates by lazy {
+        SystemUpdateController(
+            AndroidTitleRecoveryCursorStore(this, "calendar-guest-owner-cursors"),
+            AndroidTitleRecoveryCursorStore(this, "calendar-guest-inspection-cursors"),
+            imports.guestOperations(titleAttempts.guestJournal, ProtonAuthentication.guestDelivery(this)), {})
+    }
     private val deleteRecovery by lazy {
         SystemTitleRecoveryController(AndroidTitleRecoveryCursorStore(this, "calendar-delete-recovery-cursors"),
             recover = { com.patmanak.proton.andcalendarbridge.sync.TitleUpdateOfflineRecoveryProgress(inactive = true) },
@@ -161,6 +167,7 @@ class BridgeApplication : Application() {
         timeRecovery = if (timeSynchronizationQualified) timeRecovery else null,
         timeUpdates = if (timeSynchronizationQualified) timeUpdates else null,
         personalRecovery = personalRecovery, personalUpdates = personalUpdates,
+        guestUpdates = guestUpdates,
         deleteRecovery = if (deleteSynchronizationQualified) deleteRecovery else null,
         deleteUpdates = if (deleteSynchronizationQualified) deleteUpdates else null,
         legacyUnsupported = { target -> imports.store.hasUnsupportedLegacyUpdates(target) ||
