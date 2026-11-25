@@ -69,7 +69,7 @@ maintainer approval and the [distribution checks](FDROID.md).
 - On a test phone, Proton Mail accepted one invitation and its cancellation for the
   same event. Signed Proton Calendar reads confirmed the guest was added and removed.
   The recipient confirmed receipt of both messages. The Android worker handles qualified guest-only edits.
-  A calendar-app journey with the worker and a dedicated recipient remains to be qualified. [Guest changes](research/GUEST_WRITES.md).
+  Superseded guest edits and a live journey from Android to a dedicated recipient remain release gates. [Guest changes](research/GUEST_WRITES.md).
 - UNKNOWN is inspect-only, never reset/resend. Unsupported local changes and
   conflicts retain their variants. Native permission/account/generation and consent
   are rechecked; a system sync request cannot lift a paused CREATE.

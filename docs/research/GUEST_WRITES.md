@@ -204,6 +204,12 @@ import baseline from that stamp even after a newer native edit. Once Mail has
 accepted the message, the original Calendar operation remains bound to the
 same source revision. A later edit is retained for reconciliation.
 
+A newer Android change before the first acknowledgement can keep the
+completed service attempt open locally. A superseded unclaimed preparation
+also needs a recovery path. Completion after a restart still depends on the
+acknowledged revision in the import baseline. These cases remain open for the
+candidate.
+
 The Calendar reader checks every returned roster against the signed event. The
 complete roster and its deprecated projection can carry different optional
 metadata for the same pending guest. A single empty auxiliary array is accepted
