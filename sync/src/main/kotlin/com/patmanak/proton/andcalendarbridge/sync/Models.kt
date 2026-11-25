@@ -76,11 +76,14 @@ sealed interface RemoteChange {
         val content: EventContent,
         /** Local display evidence for this exact observation. It grants no write authority. */
         val personalSeriesEditorEligible: Boolean = false,
+        val guestOrganizerEditorEligible: Boolean = false,
     ) : RemoteChange {
         fun copy(eventId: EventId = this.eventId, revision: Revision = this.revision,
             content: EventContent = this.content, personalSeriesEditorEligible: Boolean =
-                this.personalSeriesEditorEligible && eventId == this.eventId && revision == this.revision && content == this.content
-        ) = Upsert(eventId, revision, content, personalSeriesEditorEligible)
+                this.personalSeriesEditorEligible && eventId == this.eventId && revision == this.revision && content == this.content,
+            guestOrganizerEditorEligible: Boolean =
+                this.guestOrganizerEditorEligible && eventId == this.eventId && revision == this.revision && content == this.content
+        ) = Upsert(eventId, revision, content, personalSeriesEditorEligible, guestOrganizerEditorEligible)
 
         operator fun component1() = eventId
         operator fun component2() = revision

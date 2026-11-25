@@ -20,6 +20,13 @@ internal class ProtonGuestDeliveryAdapter(private val sessions: CatalogSessionSo
     private val write = ProtonGuestCalendarRemote(provider)
     private val read = ProtonCreateSubmissionRemote(provider)
 
+    override suspend fun restoreSource(owner: PersonalUpdateAttemptIdentity, capsule: GuestDeliveryCapsule,
+        active: () -> Boolean): GuestDeliverySource? = codec.restore(owner, capsule).takeIf { active() }
+
+    override suspend fun restoreEvidence(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, protectedProof: String,
+        expected: EventContent, active: () -> Boolean): GuestCalendarEvidence? =
+        codec.restoreEvidence(source, capsule, protectedProof, expected)?.takeIf { active() }
+
     private inner class Live(val source: GuestDeliverySource, val session: CatalogSession, val active: () -> Boolean) {
         suspend fun checkAccess() {
             currentCoroutineContext().ensureActive()
@@ -96,11 +103,16 @@ internal class ProtonGuestDeliveryAdapter(private val sessions: CatalogSessionSo
         requalify(live(source, active), capsule)
         return true
     }
-    override suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean): Long? {
+    override suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean) =
+        sendMailGuarded(source, capsule, active) { true }
+
+    override suspend fun sendMailGuarded(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean,
+        beforeDispatch: suspend () -> Boolean): Long? {
         val run = live(source, active)
         val original = requalify(run, capsule)
         val bytes = codec.mail(capsule)
         try {
+            if (!beforeDispatch()) return null
             return mail.send(run.session, original.string("sender"), source.recipient, source.method.name, bytes, active)
         } finally { bytes.fill(0) }
     }
@@ -118,6 +130,7 @@ internal class ProtonGuestDeliveryAdapter(private val sessions: CatalogSessionSo
             codec.calendar(capsule), s.metadata, s.bootstrap, s.row) ?: return null
         run.checkAccess()
         require(actual.eventId == source.event && actual.revision != source.revision && actual.content.title == source.title)
-        return GuestCalendarEvidence(source.scope, actual.eventId, actual.revision, codec.proof(source, capsule, actual, retainedProof))
+        return GuestCalendarEvidence(source.scope, actual.eventId, actual.revision,
+            codec.proof(source, capsule, actual, retainedProof), actual)
     }
 }

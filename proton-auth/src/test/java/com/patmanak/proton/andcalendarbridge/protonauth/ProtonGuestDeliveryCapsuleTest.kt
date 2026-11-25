@@ -29,4 +29,23 @@ class ProtonGuestDeliveryCapsuleTest {
         refused(source, pair.copy(mail = "substitute"))
         refused(source, pair.copy(calendar = pair.mail))
     }
+
+    @Test fun retainedReadbackRestoresOrganizerPromotionAndRejectsAnyChangedDraft() {
+        val pair = codec.seal(source, buildJsonObject {}, "message", buildJsonObject {})
+        val owner = EventPerson("owner@example.org")
+        val guest = EventAttendee(EventPerson(source.recipient), AttendanceRole.REQUIRED, AttendanceStatus.NEEDS_ACTION)
+        val expected = EventContent(source.title, EventTime.Timed(Instant.EPOCH, Instant.EPOCH.plusSeconds(60),
+            java.time.ZoneOffset.UTC), details = EventDetails(attendees = listOf(guest)))
+        val actual = RemoteChange.Upsert(source.event, Revision("r2"),
+            expected.copy(details = EventDetails(organizer = owner, attendees = listOf(guest))),
+            guestOrganizerEditorEligible = true)
+        val proof = codec.proof(source, pair, actual, null)
+        assertEquals(actual, codec.restoreEvidence(source, pair, proof, expected)?.change)
+        assertThrows(IllegalArgumentException::class.java) {
+            codec.restoreEvidence(source, pair, proof, expected.copy(title = "Newer local edit"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            codec.restoreEvidence(source, pair.copy(mail = "other"), proof, expected)
+        }
+    }
 }

@@ -18,7 +18,8 @@ data class ImportProgress(val pagesCommitted: Int, val traversalComplete: Boolea
 /** Projection also consumes local display evidence, which historical remote revision equality excludes. */
 fun RemoteChange?.sameProjectionAs(next: RemoteChange): Boolean =
     this == next && (this as? RemoteChange.Upsert)?.personalSeriesEditorEligible ==
-        (next as? RemoteChange.Upsert)?.personalSeriesEditorEligible
+        (next as? RemoteChange.Upsert)?.personalSeriesEditorEligible &&
+        (this as? RemoteChange.Upsert)?.guestOrganizerEditorEligible == (next as? RemoteChange.Upsert)?.guestOrganizerEditorEligible
 
 class SyncEngine(
     private val store: SyncStore,

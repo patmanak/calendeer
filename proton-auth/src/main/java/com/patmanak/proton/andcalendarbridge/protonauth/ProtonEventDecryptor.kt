@@ -572,6 +572,7 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
             val eventBudget = EventTextBudget()
             try {
             val texts = mutableListOf<String>()
+            val guestParts = mutableListOf<ProtonGuestReadPart>()
             var verifiedEncryptedShared: String? = null
             for (field in listOf("SharedEvents", "CalendarEvents", "AttendeesEvents")) {
                 for (element in row.array(field)) {
@@ -588,6 +589,7 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
                     eventBudget.consume(plain)
                     if (type and 2L != 0L && !verify(part, plain, addresses)) throw UnverifiedEventContent()
                     if (field == "SharedEvents" && type == 3L) verifiedEncryptedShared = plain
+                    guestParts.add(ProtonGuestReadPart(field, type, part, plain))
                     texts.add(plain)
                 }
             }
@@ -595,7 +597,10 @@ internal class ProtonEventDecryptor(private val crypto: CryptoContext, private v
             pageBudget.accept(eventBudget)
             val editorEligible = content.recurrence?.isMaster == true &&
                 personalSeriesEditorEligible(row, content, verifiedEncryptedShared, editorOwner)
-            changes.add(RemoteChange.Upsert(eventId, revision, content, personalSeriesEditorEligible = editorEligible))
+            val guestEligible = if (content.recurrence == null && content.time is EventTime.Timed)
+                guestOrganizerEditorEligible(row, content, guestParts, editorOwner) else false
+            changes.add(RemoteChange.Upsert(eventId, revision, content, personalSeriesEditorEligible = editorEligible,
+                guestOrganizerEditorEligible = guestEligible))
             } catch (cancelled: CancellationException) { throw cancelled }
               catch (_: UnverifiedEventContent) {
                 deferred.add(DeferredEventContent(eventId, revision, DeferredEventReason.UNVERIFIED_CONTENT))

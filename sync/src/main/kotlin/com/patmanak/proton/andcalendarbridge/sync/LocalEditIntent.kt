@@ -17,8 +17,12 @@ data class LocalEditIntent(
     val seriesProfile: SeriesEditProfile? = null,
     val detachedProfile: DetachedEditProfile? = null,
 ) {
+    val guestChange: GuestRecipientChange? get() = guestOnlyChange(base, content)
+
     init {
-        require(base.content.details == null || (base.content.details.organizer == null && base.content.details.attendees.isEmpty()))
+        val guest = guestChange != null
+        require(guest || base.content.details == null ||
+            (base.content.details.organizer == null && base.content.details.attendees.isEmpty()))
         if (detachedProfile != null) {
             require(seriesProfile == null)
             detachedProfile.requireCompatible(base, content)
@@ -27,7 +31,7 @@ data class LocalEditIntent(
             require(base.content.details != null)
             seriesProfile.requireCompatible(base.content, content)
         }
-        require(if (base.content.details == null) content.details == null && content.colorRgb == base.content.colorRgb
+        require(guest || if (base.content.details == null) content.details == null && content.colorRgb == base.content.colorRgb
             else content.details?.let { it.organizer == null && it.attendees.isEmpty() } == true)
         require(content != base.content) { "Local edit has no supported change" }
     }

@@ -5,6 +5,35 @@ sealed interface GuestRecipientChange {
     data class Cancel(val guest: EventAttendee) : GuestRecipientChange
 }
 
+/** The Android bridge sends only the single pending required recipient supported by the signed transport. */
+fun guestOnlyChange(base: RemoteChange.Upsert, edited: EventContent): GuestRecipientChange? {
+    val before = base.content
+    val time = before.time as? EventTime.Timed ?: return null
+    val original = before.details ?: return null
+    val draft = edited.details ?: return null
+    if (!base.guestOrganizerEditorEligible || time.zone.normalized() != java.time.ZoneOffset.UTC ||
+        before.recurrence != null || before.copy(details = draft) != edited ||
+        original.copy(attendees = draft.attendees) != draft) return null
+    val adding = original.attendees.isEmpty()
+    val guest = if (adding) draft.attendees.singleOrNull()
+        else original.attendees.singleOrNull()?.takeIf { draft.attendees.isEmpty() }
+    if (guest == null || guest.role != AttendanceRole.REQUIRED || guest.status != AttendanceStatus.NEEDS_ACTION ||
+        guest.person.name.isNotEmpty() || !supportedGuestMailbox(guest.person.email) ||
+        guest.person.email.equals(original.organizer?.email, ignoreCase = true)) return null
+    return if (adding) GuestRecipientChange.Request(guest) else GuestRecipientChange.Cancel(guest)
+}
+
+/** The signed readback can add the authenticated organizer to a previously participant-free event. */
+fun guestReadbackMatches(base: RemoteChange.Upsert, expected: EventContent, verified: RemoteChange.Upsert): Boolean {
+    val change = guestOnlyChange(base, expected) ?: return false
+    if (!verified.guestOrganizerEditorEligible || verified.eventId != base.eventId || verified.revision == base.revision)
+        return false
+    val details = requireNotNull(expected.details)
+    val actualOrganizer = verified.content.details?.organizer ?: return false
+    val organizer = details.organizer ?: actualOrganizer.takeIf { change is GuestRecipientChange.Request } ?: return false
+    return verified.content == expected.copy(details = details.copy(organizer = organizer))
+}
+
 /**
  * Resolves one organizer-side recipient from complete, same-event snapshots.
  * Authentication of the base, account ownership, and authority to send are caller responsibilities.

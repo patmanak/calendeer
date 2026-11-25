@@ -74,7 +74,7 @@ internal class ProtonGuestCalendar(private val crypto: CryptoContext, localAddre
             val added = event["AddedProtonAttendees"]?.jsonArray?.single()?.jsonObject
             require(if (added == null) !current.hasGuest else current.guestEmail == added.string("Email") &&
                 current.token == event.array("Attendees").single().jsonObject.string("Token"))
-            RemoteChange.Upsert(eventId, currentRow.revision(bootstrap), current.content)
+            RemoteChange.Upsert(eventId, currentRow.revision(bootstrap), current.content, guestOrganizerEditorEligible = true)
         }
     } catch (cancelled: CancellationException) { throw cancelled }
       catch (_: Exception) { null }

@@ -10,6 +10,24 @@ class GuestRecipientChangeTest {
     private val guest = attendee("new+tag@example.test")
     private val base = EventDetails(organizer = organizer, attendees = listOf(held))
 
+    @Test fun androidGuestEditRequiresAttestationAndPreservesAllOtherFields() {
+        val start = java.time.Instant.parse("2026-11-25T10:00:00Z")
+        val original = EventContent("Fixture", EventTime.Timed(start, start.plusSeconds(3600), java.time.ZoneOffset.UTC),
+            details = EventDetails())
+        val source = RemoteChange.Upsert(EventId("event"), Revision("before"), original, guestOrganizerEditorEligible = true)
+        val draft = original.copy(details = EventDetails(attendees = listOf(guest)))
+        assertEquals(GuestRecipientChange.Request(guest), guestOnlyChange(source, draft))
+        assertNull(guestOnlyChange(source.copy(guestOrganizerEditorEligible = false), draft))
+        assertNull(guestOnlyChange(source, draft.copy(title = "Concurrent title")))
+        val verified = RemoteChange.Upsert(source.eventId, Revision("after"),
+            draft.copy(details = EventDetails(organizer = organizer, attendees = listOf(guest))),
+            guestOrganizerEditorEligible = true)
+        org.junit.Assert.assertTrue(guestReadbackMatches(source, draft, verified))
+        org.junit.Assert.assertFalse(guestReadbackMatches(source, draft, verified.copy(eventId = EventId("other"))))
+        assertEquals(GuestRecipientChange.Cancel(guest), guestOnlyChange(verified,
+            verified.content.copy(details = EventDetails(organizer = organizer))))
+    }
+
     @Test fun addAndRemoveTargetOnlyTheChangedPerson() {
         val edited = base.copy(attendees = listOf(guest, held))
         assertEquals(GuestRecipientChange.Request(guest), guestRecipientChange(organizer, base, edited))
