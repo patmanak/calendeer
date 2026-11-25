@@ -37,7 +37,7 @@ class CalendarGuestFixtureLiveDeviceTest {
         val args = InstrumentationRegistry.getArguments()
         val phase = args.getString("guestFixturePhase")
         assumeTrue(phase in setOf("OPEN", "SEED", "PROJECT", "PREPARE_REQUEST", "PREPARE_CANCEL",
-            "REQUEST", "CANCEL", "INSPECT_REQUEST", "INSPECT_CANCEL", "CLOSE"))
+            "REQUEST", "CANCEL", "INSPECT_REQUEST", "INSPECT_CANCEL", "VERIFY_WORKER_REQUEST", "VERIFY_WORKER_CANCEL", "CLOSE"))
         val token = requireNotNull(args.getString("guestFixtureToken"))
         val accountHash = requireNotNull(args.getString("guestAccountHash"))
         val guestHash = requireNotNull(args.getString("guestRecipientHash"))
@@ -119,6 +119,10 @@ class CalendarGuestFixtureLiveDeviceTest {
             if (send) check(args.getString("guestAuthorizeMethod") == method.name && write(target))
             val recipient = requireNotNull(args.getString("guestRecipient"))
             require(recipient == recipient.trim() && recipient.matches(Regex("[^@\\s]+@[^@\\s]+")) && digest(recipient) == guestHash)
+            if (action.startsWith("VERIFY_WORKER_")) {
+                verifyWorker(app, native, target, event, revision, prefs, title, recipient, method, ::observe)
+                return@runBlocking
+            }
             val before = if (method == GuestMailMethod.REQUEST) revision else {
                 check(prefs.getBoolean("REQUEST-complete", false))
                 Revision(requireNotNull(prefs.getString("REQUEST-revision", null)))
@@ -167,6 +171,59 @@ class CalendarGuestFixtureLiveDeviceTest {
             }
         }
         Unit
+    }
+
+    private suspend fun verifyWorker(app: BridgeApplication, native: AndroidCalendarProjection, target: CalendarScope,
+        event: EventId, seeded: Revision, prefs: SharedPreferences, title: String, recipient: String, method: GuestMailMethod,
+        observe: (CalendarScope) -> Boolean) {
+        val request = method == GuestMailMethod.REQUEST
+        TitleUpdateAttemptStore(app).use { store ->
+            val attempts = store.readableDatabase.rawQuery(
+                "SELECT mutation,completion IS NOT NULL FROM personal_update_attempts WHERE account=? AND calendar=? " +
+                    "AND generation=? AND event=? AND guest=1 ORDER BY rowid LIMIT 3",
+                arrayOf(target.account.value, target.calendar.value, target.generation.toString(), event.value), null).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        check(cursor.getInt(1) == 1) { "Worker has no completed guest acknowledgement" }
+                        add(MutationId(cursor.getString(0)))
+                    }
+                }
+            }
+            check(attempts.size == if (request) 1 else 2)
+            val port = ProtonAuthentication.guestDelivery(app)
+            var before = seeded
+            for ((index, id) in attempts.withIndex()) {
+                val row = requireNotNull(store.guestJournal.read(target, id, observe))
+                check(row.progress.phase == GuestDeliveryPhase.BOTH_PROVEN && row.progress.deliveryTime != null &&
+                    id.value == "guest/" + row.owner.localIntentId.value)
+                val capsule = GuestDeliveryCapsule(row.protectedContext, row.protectedMail, row.protectedCalendar)
+                val source = requireNotNull(port.restoreSource(row.owner, capsule) { observe(target) })
+                val expectedMethod = if (index == 0) GuestMailMethod.REQUEST else GuestMailMethod.CANCEL
+                check(source.attempt == id && source.event == event && source.method == expectedMethod &&
+                    source.recipient == recipient && source.title == title && source.revision == before)
+                if (index == attempts.lastIndex) {
+                    val proof = requireNotNull(port.inspectCalendar(source, capsule, row.protectedProof) { observe(target) })
+                    check(proof.scope == target && proof.event == event && proof.revision != before &&
+                        proof.protectedProof == row.protectedProof)
+                    val projection = ImportStore(app).use { requireNotNull(it.stabilizedProjection(target, event)) }
+                    check(projection == proof.change && projection.revision == proof.revision)
+                    val witness = requireNotNull(native.inspectOwnedEvent(target, event, projection.revision))
+                    check(witness.eventRow == prefs.getLong("row", -1) && witness.calendarRow == prefs.getLong("native-calendar", -1))
+                    val expected = if (request) listOf(recipient) else emptyList()
+                    check(projection.content.details?.attendees?.map { it.person.email } == expected)
+                    val nativeGuest = app.contentResolver.query(Attendees.CONTENT_URI, arrayOf(Attendees.ATTENDEE_EMAIL),
+                        "${Attendees.EVENT_ID}=? AND ${Attendees.ATTENDEE_RELATIONSHIP}=?",
+                        arrayOf(witness.eventRow.toString(), Attendees.RELATIONSHIP_ATTENDEE.toString()), null)?.use { cursor ->
+                        buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+                    }
+                    check(nativeGuest == expected)
+                    if (request) check(prefs.edit().putString("worker-request-revision", proof.revision.value).commit())
+                } else {
+                    before = Revision(requireNotNull(prefs.getString("worker-request-revision", null)))
+                }
+            }
+        }
+        report("WORKER_PROJECTION_COMPLETE")
     }
 
     private suspend fun seed(app: BridgeApplication, prefs: SharedPreferences, draft: CalendarCreateDraft,
