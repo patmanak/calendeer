@@ -33,3 +33,29 @@ operations belong to the later calendar adapter, before enabling synchronization
 This login integration unlocks existing account keys. It does not import account
 setup, recovery, password changes or automatic calendar/background worker startup.
 Protocol changes remain inside the adapter module.
+
+## Proton Drive SDK comparison
+
+Proton's Drive integration guidance calls for an honest version header,
+official service endpoints, and clear third-party disclosure where credentials
+are entered. The developer guide describes Drive's own header format and the
+SDK's authentication boundary. The format is specific to Drive. [Drive SDK
+integration guidance](https://github.com/ProtonDriveApps/sdk#usage-guidelines-for-personal-projects)
+
+The Drive CLI delegates sign-in to the browser and stores the session in the OS
+secret store. Its account client is wired separately from the Drive SDK. For
+third-party builds of the CLI, the account client uses Drive's external client
+identifier. A browser-based Calendar equivalent would need evidence of a
+Calendar client identity and of the granted Calendar and Mail scopes.
+[CLI authentication](https://github.com/ProtonDriveApps/sdk/tree/main/cli#authentication) ·
+[Account composition](https://github.com/ProtonDriveApps/sdk/blob/main/cli/src/api/index.ts) ·
+[Drive CLI client identity](https://github.com/ProtonDriveApps/sdk/blob/main/cli/src/config.ts)
+
+Calendeer already uses its own client identity, Proton Core for SRP and TOTP,
+and Android Keystore-backed local protection. The next improvements are a
+third-party disclosure at sign-in and an app-version header derived from the
+installed build. Changing the header requires a fresh sign-in and a retained
+session check against Calendar. A refresh regression test should cover a stale
+session snapshot arriving after token rotation. The existing lease check
+compares logout and generation state. The refresh also needs to recognize
+an already rotated token pair.
