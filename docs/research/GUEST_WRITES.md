@@ -197,6 +197,9 @@ The supported Android edit changes a single pending required Proton recipient
 on a simple UTC event with an authenticated organizer. Etar requires the native
 calendar owner label on the event to expose guest editing. Calendeer retains the
 verified organizer in the import store and uses it in the signed messages.
+When saving the first guest, Etar also inserts an organizer row with the
+local account label. Calendeer verifies that exact row and keeps it on Android.
+Only the actual guest enters the signed roster and Mail request.
 
 The worker retains an encrypted readback bound to the frozen pair. Android
 stamps an acknowledgement on the exact edited row. Recovery can restore the

@@ -84,8 +84,19 @@ internal fun AndroidCalendarProjection.readNativeGuestEdit(scope: CalendarScope,
 
     val attendeeUri = syncUri(Attendees.CONTENT_URI, account)
     val attendees = NativeCalendarSelection("${Attendees.EVENT_ID}=?", arrayOf(row.toString()))
-    val attendeeRows = readGuestRows(attendeeUri, attendees, guestAttendeeColumns, 1) ?: return null
-    val guest = attendeeRows.singleOrNull()
+    val attendeeRows = readGuestRows(attendeeUri, attendees, guestAttendeeColumns, 2) ?: return null
+    // Etar adds the calendar's local owner as an organizer child when the first
+    // guest is saved. Only accept that exact synthetic identity outside the roster.
+    val (organizers, guests) = attendeeRows.partition {
+        it.getAsInteger(Attendees.ATTENDEE_RELATIONSHIP) == Attendees.RELATIONSHIP_ORGANIZER
+    }
+    if (organizers.size > 1 || guests.size > 1) return null
+    val organizer = organizers.singleOrNull()
+    if (organizer != null && !isNativeGuestOwner(organizer, row, account.name)) return null
+    val selfStatus = values.getAsInteger(Events.SELF_ATTENDEE_STATUS)
+    if (selfStatus != Attendees.ATTENDEE_STATUS_NONE &&
+        !(organizer != null && selfStatus == Attendees.ATTENDEE_STATUS_ACCEPTED)) return null
+    val guest = guests.singleOrNull()
     val attendee = guest?.let { readNativeGuest(it, row, draft = dirty == 1) ?: return null }
     val content = EventContent(values.getAsString(Events.TITLE).orEmpty(), time,
         values.getAsString(Events.DESCRIPTION).orEmpty(), values.getAsString(Events.EVENT_LOCATION).orEmpty(),
@@ -109,6 +120,11 @@ internal fun AndroidCalendarProjection.readNativeGuestEdit(scope: CalendarScope,
     checks.addAll(colorChecks)
     counts.addAll(colorChecks.map { 1 })
     personalMetadata.assertReminders(reminders, checks, counts)
+    if (organizer != null) {
+        val organizerUri = ContentUris.withAppendedId(attendeeUri, organizer.getAsLong(Attendees._ID))
+        checks += guestAssertion(organizerUri, null, 1, organizer)
+        counts += 1
+    }
     val guestUri = guest?.getAsLong(Attendees._ID)?.let { ContentUris.withAppendedId(attendeeUri, it) }
     if (guestUri != null) {
         checks += guestAssertion(guestUri, null, 1, guest)
@@ -212,6 +228,14 @@ private fun readNativeGuest(values: ContentValues, row: Long, draft: Boolean): E
     catch (_: IllegalArgumentException) { null }
 }
 
+private fun isNativeGuestOwner(values: ContentValues, row: Long, owner: String): Boolean =
+    values.getAsLong(Attendees._ID)?.let { it > 0 } == true && values.getAsLong(Attendees.EVENT_ID) == row &&
+        values.getAsString(Attendees.ATTENDEE_EMAIL) == owner &&
+        values.getAsString(Attendees.ATTENDEE_NAME).let { it.isNullOrEmpty() || it == owner } &&
+        values.getAsInteger(Attendees.ATTENDEE_TYPE) == Attendees.TYPE_REQUIRED &&
+        values.getAsInteger(Attendees.ATTENDEE_STATUS) == Attendees.ATTENDEE_STATUS_ACCEPTED &&
+        values[Attendees.ATTENDEE_IDENTITY] == null && values[Attendees.ATTENDEE_ID_NAMESPACE] == null
+
 private fun AndroidCalendarProjection.readGuestRows(uri: Uri, selection: NativeCalendarSelection, columns: Array<String>,
     limit: Int): List<ContentValues>? {
     val cursor = resolver.query(uri, columns, selection.sql, selection.args, null)
@@ -235,12 +259,13 @@ private val guestAbsentEventColumns = arrayOf(Events.RRULE, Events.RDATE, Events
     Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID, Events.ORIGINAL_INSTANCE_TIME, Events.ORIGINAL_ALL_DAY,
     Events.CUSTOM_APP_PACKAGE, Events.CUSTOM_APP_URI, Events.UID_2445) + ORDINARY_RESERVED_COLUMNS
 private val guestZeroEventColumns = arrayOf(Events.DELETED, Events.AVAILABILITY, Events.ACCESS_LEVEL, Events.GUESTS_CAN_MODIFY,
-    Events.GUESTS_CAN_INVITE_OTHERS, Events.GUESTS_CAN_SEE_GUESTS, Events.SELF_ATTENDEE_STATUS, Events.HAS_EXTENDED_PROPERTIES)
+    Events.GUESTS_CAN_INVITE_OTHERS, Events.GUESTS_CAN_SEE_GUESTS, Events.HAS_EXTENDED_PROPERTIES)
 private val guestEventColumns = arrayOf(Events._ID, Events.CALENDAR_ID, Events._SYNC_ID,
     Events.SYNC_DATA1, Events.SYNC_DATA2, Events.SYNC_DATA3, Events.SYNC_DATA4, Events.DIRTY, Events.MUTATORS,
     Events.TITLE, Events.DESCRIPTION, Events.EVENT_LOCATION, Events.DTSTART, Events.DTEND, Events.ALL_DAY, Events.LAST_DATE,
     Events.EVENT_TIMEZONE, Events.EVENT_END_TIMEZONE, Events.EVENT_COLOR, Events.EVENT_COLOR_KEY, Events.STATUS,
-    Events.HAS_ATTENDEE_DATA, Events.ORGANIZER, Events.IS_ORGANIZER, Events.HAS_ALARM) + guestAbsentEventColumns + guestZeroEventColumns
+    Events.HAS_ATTENDEE_DATA, Events.ORGANIZER, Events.IS_ORGANIZER, Events.SELF_ATTENDEE_STATUS, Events.HAS_ALARM) +
+    guestAbsentEventColumns + guestZeroEventColumns
 private val guestAttendeeColumns = arrayOf(Attendees._ID, Attendees.EVENT_ID, Attendees.ATTENDEE_NAME, Attendees.ATTENDEE_EMAIL,
     Attendees.ATTENDEE_RELATIONSHIP, Attendees.ATTENDEE_TYPE, Attendees.ATTENDEE_STATUS,
     Attendees.ATTENDEE_IDENTITY, Attendees.ATTENDEE_ID_NAMESPACE)

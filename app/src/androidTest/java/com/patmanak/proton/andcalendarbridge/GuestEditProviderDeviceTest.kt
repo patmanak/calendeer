@@ -69,6 +69,14 @@ class GuestEditProviderDeviceTest {
             assertEquals("1", field(row, Events.IS_ORGANIZER))
             assertEquals(projection.accountFor(scope.account).name, field(row, Events.ORGANIZER))
             val originalReminder = reminderRow(row)
+            val owner = projection.accountFor(scope.account).name
+            val placeholder = requireNotNull(resolver.insert(Attendees.CONTENT_URI, ContentValues().apply {
+                put(Attendees.EVENT_ID, row)
+                put(Attendees.ATTENDEE_EMAIL, owner)
+                put(Attendees.ATTENDEE_RELATIONSHIP, Attendees.RELATIONSHIP_ORGANIZER)
+                put(Attendees.ATTENDEE_TYPE, Attendees.TYPE_REQUIRED)
+                put(Attendees.ATTENDEE_STATUS, Attendees.ATTENDEE_STATUS_ACCEPTED)
+            }))
             // Etar stores a newly added address as its own label with status NONE.
             val guestRow = insertGuest(row)
             val draft = base.content.copy(details = base.content.details!!.copy(attendees = listOf(guest)))
@@ -99,6 +107,10 @@ class GuestEditProviderDeviceTest {
                 projection.acknowledgeOwnedGuestEdit(scope, invited, cancelled, verifiedCancel))
             assertEquals(originalReminder, reminderRow(row))
             assertEquals("1", field(row, Events.HAS_ATTENDEE_DATA))
+            resolver.query(placeholder, arrayOf(Attendees.ATTENDEE_EMAIL), null, null, null)!!.use {
+                assertTrue(it.moveToFirst())
+                assertEquals(owner, it.getString(0))
+            }
         }
     }
 

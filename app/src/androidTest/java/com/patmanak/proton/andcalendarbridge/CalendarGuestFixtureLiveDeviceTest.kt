@@ -205,8 +205,11 @@ class CalendarGuestFixtureLiveDeviceTest {
                     val proof = requireNotNull(port.inspectCalendar(source, capsule, row.protectedProof) { observe(target) })
                     check(proof.scope == target && proof.event == event && proof.revision != before &&
                         proof.protectedProof == row.protectedProof)
-                    val projection = ImportStore(app).use { requireNotNull(it.stabilizedProjection(target, event)) }
-                    check(projection == proof.change && projection.revision == proof.revision)
+                    val projection = ImportStore(app).use {
+                        check(it.localEdit(target, event) == null) { "Guest draft remains open in the import store" }
+                        requireNotNull(it.projectedBaseline(target, event))
+                    }
+                    check(proof.change?.let(projection::sameProjectionAs) == true && projection.revision == proof.revision)
                     val witness = requireNotNull(native.inspectOwnedEvent(target, event, projection.revision))
                     check(witness.eventRow == prefs.getLong("row", -1) && witness.calendarRow == prefs.getLong("native-calendar", -1))
                     val expected = if (request) listOf(recipient) else emptyList()
