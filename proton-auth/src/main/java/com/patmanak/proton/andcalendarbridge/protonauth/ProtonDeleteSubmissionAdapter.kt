@@ -60,6 +60,36 @@ internal class ProtonDeleteSubmissionAdapter(
           finally { lease.close() }
     }
 
+    /** Read-only preflight for the exact frozen batch. Returning the observed session does not claim or authorize transport. */
+    suspend fun requalifyEntireSeriesRemoval(sealed: ProtonSealedSeriesRemoval, base: RemoteChange.Upsert,
+        admit: (CalendarScope) -> Boolean): CatalogSession? {
+        val family = seriesReadback ?: return null
+        val key = sealed.key
+        val scope = key.scope
+        val lease = Lease(scope, admit, currentCoroutineContext())
+        return try {
+            val master = freezeSeriesRemovalMaster(base)
+            if (master.eventId != key.masterId || master.revision != key.revision || master.content.recurrence?.uid != key.uid)
+                return null
+            val session = session(scope, lease)
+            val checkpoint: suspend () -> Unit = { checkSession(session, lease) }
+            val batch = seriesCodec.open(sealed)
+            checkpoint()
+            suspend fun sameContext(): Boolean {
+                val current = deleteSnapshot(context.qualify(session, scope, checkpoint))
+                checkpoint()
+                return current == batch.context
+            }
+            if (!sameContext()) return null
+            val plan = family.inspectSeriesRemoval(session, scope, master, SeriesRemovalTarget.Entire,
+                batch.context.string("bootstrap"), checkpoint) ?: return null
+            if (plan.family != batch.members || !sameContext()) return null
+            session
+        } catch (cancelled: CancellationException) { throw cancelled }
+          catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+          finally { lease.close() }
+    }
+
     /** Inspect-only evidence about this complete family. Cannot acknowledge or submit an attempt. */
     suspend fun inspectEntireSeriesAbsence(sealed: ProtonSealedSeriesRemoval, admit: (CalendarScope) -> Boolean): Boolean {
         val family = seriesReadback ?: return false
