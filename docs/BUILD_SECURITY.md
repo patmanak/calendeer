@@ -79,7 +79,7 @@ and [OSV API](https://google.github.io/osv.dev/api/).
 The build uses Kotlin/KGP and the Compose compiler plugin 2.4.21, with KSP 2.3.12.
 AGP 9.2.1, Gradle 9.4.1, Java bytecode target 17, Room 2.8.4 and the Proton
 Core and selected Proton crypto source versions stay unchanged. The native
-aggregate is now a separately pinned Calendeer source build using Go 1.27.1;
+aggregate is now a separately pinned Calendeer source build using Go 1.27.4;
 see [native provenance](../proton-auth/native/golib/PROVENANCE.md). The explicit root buildscript
 classpath upgrades AGP's built-in Kotlin/KSP baseline; the JVM and Compose plugin
 declarations use the same Kotlin version. The obsolete
@@ -130,15 +130,15 @@ packaging another Core copy in the instrumentation APK.
 
 The Maven advisory inventory does not cover embedded Go modules. The current
 [source-built inventory](release-dependencies.json) records 12 linked modules and
-Go 1.27.1 with exact source/ABI hashes and source descriptors. Its native source
-licenses and reproducibility are reviewed separately from advisory applicability.
-The exact-version OSV query on 2026-11-11 completed all 14 module/runtime/compiler
-queries and returned matches for CIRCL v1.6.2, x/crypto v0.41.0, x/text v0.28.0,
-stdlib 1.27.1 and toolchain 1.27.1. Examples are GO-2026-4550, GO-2026-5970,
-GO-2026-6599 and compiler GO-2026-6848. These remain unresolved version matches,
-not demonstrated Android exploits or exclusions. A public RC needs assessment
-or a separately qualified fixed source/toolchain selection. Successful API
-matching, round trips or a Maven-only query do not clear this gate.
+Go 1.27.4 with exact source and ABI hashes. The 1.27.2–1.27.4 patch releases contain
+security fixes for the toolchain and standard library. The 2026-11-27 exact-version
+OSV comparison returned 15 standard-library and 13 toolchain advisories for
+Go 1.27.1, and no matches for Go 1.27.4 in either query. [Go release history](https://go.dev/doc/devel/release#go1.27.0)
+
+CIRCL v1.6.2, x/crypto v0.41.0 and x/text v0.28.0 keep their existing pins.
+Their version-level advisory matches still require applicability review or a
+separately qualified update before public distribution. Source and ABI review,
+cryptographic runtime tests and advisory applicability have separate evidence.
 
 The following earlier analysis concerns only the archived upstream reference,
 not the selected source-built replacement. Its

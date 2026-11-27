@@ -26,7 +26,7 @@ Builds:
     gradle:
       - yes
     srclibs:
-      - go@go1.27.1
+      - go@go1.27.4
     prebuild:
       - sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
       - sed -i 's/\r$//' gradlew
@@ -61,7 +61,7 @@ Builds:
       (cd "$$go$$/src" && ./make.bash)
       export GOROOT="$$go$$"
       export PATH="$GOROOT/bin:$JAVA_HOME/bin:$PATH"
-      test "$(go env GOVERSION)" = go1.27.1
+      test "$(go env GOVERSION)" = go1.27.4
       cd "$project_dir"
       bash proton-auth/native/golib/build.sh --go-home "$GOROOT" --android-sdk "$ANDROID_HOME" \
         --android-ndk "$ANDROID_NDK_HOME" --java-home "$JAVA_HOME" \

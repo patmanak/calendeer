@@ -5,12 +5,12 @@
       <verify-signatures>false</verify-signatures>
    </configuration>
    <components>
-      <component group="com.patmanak.calendeer.crypto" name="android-golib" version="2.10.0-2-go1.27.1-16k-linux2">
-         <artifact name="android-golib-2.10.0-2-go1.27.1-16k-linux2.aar">
-            <sha256 value="d396296afd2bff218a1ea8eed8747cd25fb7263262a25e3ff4256313a39428a8" origin="Reviewed Calendeer source build; two independent Linux reconstructions"/>
+      <component group="com.patmanak.calendeer.crypto" name="android-golib" version="2.10.0-2-go1.27.4-16k-linux2">
+         <artifact name="android-golib-2.10.0-2-go1.27.4-16k-linux2.aar">
+            <sha256 value="6cda204b2966387f707eb637b60f268e1c2d8cd0a43aefc1254b4f1c5d792236" origin="Reviewed Calendeer source build; two independent Linux reconstructions"/>
          </artifact>
-         <artifact name="android-golib-2.10.0-2-go1.27.1-16k-linux2.pom">
-            <sha256 value="c5e903bb2053a5a23f63abeee3a3067c45a1ff3aa8466523a616aec9c325d8dc" origin="Reviewed Calendeer source-built native POM"/>
+         <artifact name="android-golib-2.10.0-2-go1.27.4-16k-linux2.pom">
+            <sha256 value="3adba13e364fc4033e3988d1b6f3c47f8da3f00b4ea90c353aa2b9a42a7852a6" origin="Reviewed Calendeer source-built native POM"/>
          </artifact>
       </component>
       <component group="androidx.activity" name="activity" version="1.12.4">

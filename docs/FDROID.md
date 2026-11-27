@@ -61,7 +61,7 @@ The draft uses F-Droid's Gradle build method from the repository root, with an
 explicit APK output. F-Droid cleans before scanning and invokes its own Gradle
 launcher after the native build; it removes the checked-in wrapper scripts during
 scanning, so the native build script must not invoke them. The recipe builds Go
-`1.27.1` from the `go` srclib, requires bootstrap Go `1.24.6` or later, JDK 21,
+`1.27.4` from the `go` srclib, requires bootstrap Go `1.24.6` or later, JDK 21,
 NDK r27c (`27.2.12479018`), SDK `platforms;android-37.0` and Build Tools `36.0.0`.
 The distro bootstrap package may be too old: the explicit guard must fail in
 that case. Qualify a suitable F-Droid image rather than removing the guard.
@@ -69,7 +69,7 @@ that case. Qualify a suitable F-Droid image rather than removing the guard.
 Native compilation runs in `build`, after scanning. The versioned
 [native builder](../proton-auth/native/golib/README.md) populates
 `proton-auth/native/build/maven` from selected Proton sources. The project-owned
-coordinate is `com.patmanak.calendeer.crypto:android-golib:2.10.0-2-go1.27.1-16k-linux2`.
+coordinate is `com.patmanak.calendeer.crypto:android-golib:2.10.0-2-go1.27.4-16k-linux2`.
 The Gradle build then produces
 `app/build/outputs/apk/release/app-release-unsigned.apk`. A coordinate or matching
 Java API alone does not qualify native behavior or provenance. Keep the source,

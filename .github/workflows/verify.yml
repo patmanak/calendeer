@@ -28,9 +28,9 @@ jobs:
         run: |
           set -euo pipefail
           # SHA-256 from https://go.dev/dl/?mode=json&include=all.
-          archive="$RUNNER_TEMP/go1.27.1.linux-amd64.tar.gz"
-          curl --fail --location --retry 3 https://go.dev/dl/go1.27.1.linux-amd64.tar.gz --output "$archive"
-          echo "63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445  $archive" | sha256sum --check --strict
+          archive="$RUNNER_TEMP/go1.27.4.linux-amd64.tar.gz"
+          curl --fail --location --retry 3 https://go.dev/dl/go1.27.4.linux-amd64.tar.gz --output "$archive"
+          echo "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840  $archive" | sha256sum --check --strict
           mkdir -p "$RUNNER_TEMP/calendeer-go"
           tar -xzf "$archive" -C "$RUNNER_TEMP/calendeer-go"
           echo "GOROOT=$RUNNER_TEMP/calendeer-go/go" >> "$GITHUB_ENV"
@@ -44,7 +44,7 @@ jobs:
       - name: Verify and build native crypto from source
         run: |
           set -euo pipefail
-          test "$(go env GOVERSION)" = go1.27.1
+          test "$(go env GOVERSION)" = go1.27.4
           python3 proton-auth/native/golib/test-build.py
           python3 proton-auth/native/golib/test-package-aar.py
           bash proton-auth/native/golib/build.sh --go-home "$GOROOT" \

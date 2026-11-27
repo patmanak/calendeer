@@ -35,7 +35,7 @@ plugins {
 }
 
 val sourceBuiltCryptoGroup = "com.patmanak.calendeer.crypto"
-val sourceBuiltCryptoVersion = "2.10.0-2-go1.27.1-16k-linux2"
+val sourceBuiltCryptoVersion = "2.10.0-2-go1.27.4-16k-linux2"
 extra["calendeerNativeVersion"] = sourceBuiltCryptoVersion
 val nativeSource = layout.projectDirectory.dir("proton-auth/native/golib")
 val nativeRepository = layout.projectDirectory.dir("proton-auth/native/build/maven")
@@ -96,7 +96,7 @@ val verifySourceBuiltCrypto = tasks.register("verifySourceBuiltCrypto") {
             check(native.size == 4)
             val paths = native.map { it as Map<*, *> }.map { row ->
                 val name = row["entry"] as String
-                check(row["go"] == "1.27.1" && row["relro_16k_compatible"] == true &&
+                check(row["go"] == "1.27.4" && row["relro_16k_compatible"] == true &&
                     (row["minimum_load_alignment"] as Number).toLong() >= 16384)
                 val entry = archive.getEntry(name) ?: error("Native architecture missing")
                 check(archive.getInputStream(entry).use { digest(it.readBytes()) } == row["sha256"])

@@ -1,6 +1,6 @@
 module calendeer-native-rebuild
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/ProtonMail/go-srp v0.0.7

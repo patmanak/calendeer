@@ -69,7 +69,7 @@ Calendeer finishes removing its calendar copies when access returns.
 
 Use JDK 21, Android SDK platform `platforms;android-37.0` and Build Tools
 `36.0.0`. Set the SDK in `local.properties` or `ANDROID_HOME`. First rebuild the Proton native dependency with the
-[Linux reference builder](proton-auth/native/golib/README.md) (Go 1.27.1, NDK r27c);
+[Linux reference builder](proton-auth/native/golib/README.md) (Go 1.27.4, NDK r27c);
 Gradle refuses a missing or altered native artifact. Then run:
 
 ```sh
