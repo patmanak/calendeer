@@ -43,6 +43,28 @@ internal class GuestDeliveryJournal(
     suspend fun claimMail(expected: GuestJournalRecord, admit: (CalendarScope) -> Boolean) =
         advance(expected, expected.advance(expected.progress.claimMail()), true, admit)
 
+    /** Retire an exact request that never acquired a Mail claim and keep its identity fenced. */
+    suspend fun retireUnsent(expected: GuestJournalRecord, admit: (CalendarScope) -> Boolean): Boolean {
+        if (expected.progress.phase != GuestDeliveryPhase.MAIL_READY) return false
+        val owner = expected.owner
+        return transaction(owner.scope, admit, false) { db, check ->
+            val sql = GuestAttemptSql(db, check)
+            val (id, current) = sql.read(owner.scope, owner.id) ?: return@transaction false
+            if (!current.same(expected)) return@transaction false
+            if (sql.completed(id, current)) return@transaction true
+            if (!PersonalUpdateAttemptSql(db, check).hasExclusiveOwner(owner.scope, owner.eventId, owner.id, id)) return@transaction false
+            db.update("personal_update_attempts", ContentValues().apply { put("completion", sql.marker(current)) },
+                "rowid=? AND guest=1 AND state='PREPARED' AND completion IS NULL", arrayOf(id.toString())) == 1
+        }
+    }
+
+    suspend fun unsentRetired(expected: GuestJournalRecord, admit: (CalendarScope) -> Boolean) =
+        transaction(expected.owner.scope, admit, false) { db, check ->
+            val sql = GuestAttemptSql(db, check)
+            val (id, row) = sql.read(expected.owner.scope, expected.owner.id) ?: return@transaction false
+            row.progress.phase == GuestDeliveryPhase.MAIL_READY && row.same(expected) && sql.completed(id, row)
+        }
+
     suspend fun mailAccepted(expected: GuestJournalRecord, time: Long, admit: (CalendarScope) -> Boolean) =
         advance(expected, expected.advance(expected.progress.mailAccepted(expected.binding, time)), false, admit)
 
@@ -124,12 +146,15 @@ internal class GuestAttemptSql(private val db: SQLiteDatabase, private val check
 
     fun readRow(row: Long) = requireNotNull(read("rowid=? AND guest=1", arrayOf(row.toString()))).second
 
-    fun marker(row: GuestJournalRecord) = ("guest-projection-v1/" +
-        GuestJournalRecord.hash(requireNotNull(row.protectedProof))).encodeToByteArray()
+    fun marker(row: GuestJournalRecord) = when (row.progress.phase) {
+        GuestDeliveryPhase.MAIL_READY -> "guest-unsent-v1/" + GuestJournalRecord.hash(row.protectedContext)
+        GuestDeliveryPhase.BOTH_PROVEN -> "guest-projection-v1/" + GuestJournalRecord.hash(requireNotNull(row.protectedProof))
+        else -> error("Unfinished guest delivery cannot be completed")
+    }.encodeToByteArray()
 
     fun completed(id: Long, row: GuestJournalRecord): Boolean {
         val completion = blobs.proof(id, "completion") ?: return false
-        require(row.progress.phase == GuestDeliveryPhase.BOTH_PROVEN && completion.contentEquals(marker(row)))
+        require(completion.contentEquals(marker(row)))
         return true
     }
 

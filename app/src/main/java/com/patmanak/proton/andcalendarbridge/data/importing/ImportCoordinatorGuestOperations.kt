@@ -74,11 +74,28 @@ internal class ImportCoordinatorGuestOperations(
                 return owner.read { projection.captureOwnedGuestEdit(scope, intent.base) }?.content == intent.content
             }
 
-            if (retained == null && !nativeDraft()) {
-                val unsent = local()
-                if (unsent?.state == LocalEditState.PAUSED && owner.read { store.retainUnsupportedBareUpdate(unsent) })
+            if (retained == null || retained.progress.phase == GuestDeliveryPhase.MAIL_READY) {
+                val retired = retained != null && journal.unsentRetired(retained, observe)
+                if (retired || !nativeDraft()) {
+                    val previous = local() ?: return@withScopedEditOwner false
+                    if (previous.state != LocalEditState.PAUSED) return@withScopedEditOwner false
+                    val latest = if (owner.read { store.qualifyGuestAcknowledgement(previous) }) owner.read {
+                        projection.captureOwnedGuestEdit(scope, previous.base)
+                            ?: projection.captureOwnedPersonalEdit(scope, previous.base)
+                            ?: projection.captureOwnedSimpleEdit(scope, previous.base)
+                    } else null
+                    if (latest == null) {
+                        if (retained == null && owner.read { store.retainUnsupportedBareUpdate(previous) }) refresh()
+                        return@withScopedEditOwner false
+                    }
+                    if (!retired && latest.content == previous.content) return@withScopedEditOwner false
+                    val replacement = previous.copy(id = MutationId(UUID.randomUUID().toString()), content = latest.content)
+                    if (retained != null && !journal.retireUnsent(retained, owner.admit)) return@withScopedEditOwner false
+                    if (!owner.read { store.replaceUnsentGuestDraft(previous, replacement) }) return@withScopedEditOwner false
+                    proofRetained()
                     refresh()
-                return@withScopedEditOwner false
+                    return@withScopedEditOwner true
+                }
             }
             val phase = delivery.advance(source, owner.admit, observe, ::nativeDraft)
             if (phase != GuestDeliveryPhase.BOTH_PROVEN) return@withScopedEditOwner false

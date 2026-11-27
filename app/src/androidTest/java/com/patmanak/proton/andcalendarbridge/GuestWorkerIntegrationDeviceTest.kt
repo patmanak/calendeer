@@ -37,7 +37,10 @@ import org.junit.runner.RunWith
 /** The production capture and worker controllers share isolated databases and controlled I/O ports. */
 @RunWith(AndroidJUnit4::class)
 class GuestWorkerIntegrationDeviceTest {
-    @Test fun offlineCaptureAndReopenedCalendarInspectionNeverRepeatEitherSend() = runBlocking {
+    @Test fun offlineCaptureAndReopenedCalendarInspectionNeverRepeatEitherSend() = journey(false)
+    @Test fun supersededUnsentInvitationArchivesOldDraftAndSendsOnlyTheReplacement() = journey(true)
+
+    private fun journey(replaceDraft: Boolean) = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val token = UUID.randomUUID().toString()
         val importDB = "guest-worker-import-$token.db"
@@ -51,12 +54,16 @@ class GuestWorkerIntegrationDeviceTest {
             EventContent("Guest worker fixture", EventTime.Timed(start, start.plusSeconds(3600), ZoneOffset.UTC),
                 details = EventDetails()), guestOrganizerEditorEligible = true)
         val guest = EventAttendee(EventPerson("guest@example.invalid"), AttendanceRole.REQUIRED, AttendanceStatus.NEEDS_ACTION)
-        val draft = original.content.copy(details = EventDetails(attendees = listOf(guest)))
+        val firstDraft = original.content.copy(details = EventDetails(attendees = listOf(guest)))
+        val destination = if (replaceDraft) guest.copy(person = EventPerson("replacement@example.invalid")) else guest
+        val draft = original.content.copy(details = EventDetails(attendees = listOf(destination)))
+        var nativeDraft = firstDraft
         val verified = original.copy(revision = Revision("after"), guestOrganizerEditorEligible = true,
-            content = draft.copy(details = EventDetails(organizer = EventPerson("owner@example.invalid"), attendees = listOf(guest))))
+            content = draft.copy(details = EventDetails(organizer = EventPerson("owner@example.invalid"), attendees = listOf(destination))))
         val proof = GuestCalendarEvidence(target, original.eventId, verified.revision, "synthetic-verified", verified)
         val capsule = GuestDeliveryCapsule("synthetic-context", "synthetic-mail", "synthetic-calendar")
         val deliveries = mutableListOf<GuestMailMethod>()
+        val recipients = mutableListOf<String>()
         var calendarWrites = 0
         var nativeWrites = 0
         var wakes = 0
@@ -78,7 +85,7 @@ class GuestWorkerIntegrationDeviceTest {
                 assertTrue(admitOperation())
                 assertEquals(target, scope)
                 assertTrue(original.sameProjectionAs(base))
-                return if (nativeWrites == 0) OwnedLocalEditSnapshot(7, 51, draft) else null
+                return if (nativeWrites == 0) OwnedLocalEditSnapshot(7, 51, nativeDraft) else null
             }
             override suspend fun acknowledgeOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert,
                 expected: EventContent, verified: RemoteChange.Upsert, nonce: String?): OwnedEventWitness {
@@ -110,11 +117,11 @@ class GuestWorkerIntegrationDeviceTest {
         val port = object : CalendarGuestDeliveryPort {
             override suspend fun stage(source: GuestDeliverySource, active: () -> Boolean): GuestDeliveryCapsule {
                 assertTrue(active())
-                assertNull(savedSource)
+                assertTrue(savedSource == null || replaceDraft && source.attempt != savedSource?.attempt)
                 assertEquals(target, source.scope)
                 assertEquals(original.eventId, source.event)
                 assertEquals(original.revision, source.revision)
-                assertEquals(guest.person.email, source.recipient)
+                assertEquals(nativeDraft.details?.attendees?.single()?.person?.email, source.recipient)
                 assertEquals(GuestMailMethod.REQUEST, source.method)
                 savedSource = source
                 return capsule
@@ -136,6 +143,7 @@ class GuestWorkerIntegrationDeviceTest {
                 assertEquals(GuestDeliveryPhase.MAIL_UNKNOWN,
                     journalStore.guestJournal.read(target, source.attempt) { true }?.progress?.phase)
                 deliveries += source.method
+                recipients += source.recipient
                 return 1234L
             }
             override suspend fun sendCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
@@ -185,7 +193,7 @@ class GuestWorkerIntegrationDeviceTest {
             val retained = requireNotNull(store.localEdit(target, original.eventId))
             assertEquals(LocalEditState.PAUSED, retained.state)
             assertEquals(GuestRecipientChange.Request(guest), retained.guestChange)
-            val attempt = MutationId("guest/" + retained.id.value)
+            var attempt = MutationId("guest/" + retained.id.value)
             val worker = controller()
             assertEquals(SystemTitleRecoveryProgress(), cycle(worker, network = false))
             assertTrue(deliveries.isEmpty())
@@ -195,10 +203,28 @@ class GuestWorkerIntegrationDeviceTest {
             assertTrue(cycle(worker, network = true).failed)
             assertEquals(GuestDeliveryPhase.MAIL_READY, journalStore.guestJournal.read(target, attempt) { true }?.progress?.phase)
             assertTrue(deliveries.isEmpty())
+            if (replaceDraft) {
+                val old = requireNotNull(journalStore.guestJournal.read(target, attempt) { true })
+                nativeDraft = draft
+                assertTrue(cycle(worker, network = true).more)
+                assertTrue(journalStore.guestJournal.unsentRetired(old) { true })
+                assertFalse(journalStore.guestJournal.claimMail(old) { true })
+                assertTrue(deliveries.isEmpty())
+                store.admitTransaction = { it == target }
+                val updated = requireNotNull(store.localEdit(target, original.eventId))
+                assertNotEquals(retained.id, updated.id)
+                assertEquals(draft, updated.content)
+                val history = store.conflictArchives(ConflictArchiveQuery(target, 5))
+                val archived = requireNotNull(store.conflictArchive(history.entries.single()))
+                assertEquals(retained.id, archived.ref.mutationId)
+                assertEquals(firstDraft, archived.local)
+                attempt = MutationId("guest/" + updated.id.value)
+            }
             mailQualificationDown = false
             assertTrue(cycle(worker, network = true).failed)
             assertEquals(GuestDeliveryPhase.CALENDAR_READY, journalStore.guestJournal.read(target, attempt) { true }?.progress?.phase)
             assertEquals(listOf(GuestMailMethod.REQUEST), deliveries)
+            assertEquals(listOf(destination.person.email), recipients)
             assertEquals(0, calendarWrites)
             calendarQualificationDown = false
             assertTrue(cycle(worker, network = true).failed)
@@ -221,7 +247,7 @@ class GuestWorkerIntegrationDeviceTest {
             assertEquals(listOf(GuestMailMethod.REQUEST), deliveries)
             assertEquals(1, calendarWrites)
             assertEquals(1, nativeWrites)
-            assertEquals(1, wakes)
+            assertEquals(if (replaceDraft) 2 else 1, wakes)
         } finally {
             imports.authenticationChanged(false)
             jobs.cancelAndJoin()

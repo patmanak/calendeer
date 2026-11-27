@@ -715,6 +715,9 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
         nativeAcknowledged: Boolean = false): Boolean =
         stagingMutation(intent.scope) { db -> localMutations.guestAcknowledgementSource(db, intent, verified, nativeAcknowledged) }
 
+    internal suspend fun replaceUnsentGuestDraft(intent: LocalEditIntent, replacement: LocalEditIntent) =
+        stagingMutation(intent.scope) { db -> replaceGuestDraft(db, localMutations, conflicts(db), intent, replacement) }
+
     internal suspend fun restoreGuestAcknowledgement(intent: LocalEditIntent, verified: RemoteChange.Upsert,
         nativeAcknowledged: Boolean): Boolean =
         stagingMutation(intent.scope) { db -> localMutations.restoreGuestAcknowledgement(db, intent, verified, nativeAcknowledged) }
