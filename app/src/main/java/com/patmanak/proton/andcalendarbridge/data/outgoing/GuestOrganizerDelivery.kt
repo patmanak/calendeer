@@ -22,11 +22,10 @@ internal class GuestOrganizerDelivery(private val journal: GuestDeliveryJournal,
             row.owner.baseRevision != s.revision) return null
         val capsule = GuestDeliveryCapsule(row.protectedContext, row.protectedMail, row.protectedCalendar)
         val transport = object : GuestDeliveryTransport {
-            override suspend fun prepareMail(row: GuestJournalRecord): GuestMailTransmission? =
-                if (port.qualify(s, capsule, ::active))
-                    GuestMailTransmission { lease -> port.sendMailGuarded(s, capsule, lease, currentDraft) } else null
-            override suspend fun prepareCalendar(row: GuestJournalRecord): GuestCalendarTransmission? =
-                if (port.qualify(s, capsule, ::active)) GuestCalendarTransmission { lease -> port.sendCalendar(s, capsule, lease) } else null
+            override suspend fun sendMail(row: GuestJournalRecord, active: () -> Boolean, claim: suspend () -> Boolean) =
+                port.sendMail(s, capsule, active, claim)
+            override suspend fun sendCalendar(row: GuestJournalRecord, active: () -> Boolean, claim: suspend () -> Boolean) =
+                port.sendCalendar(s, capsule, active, claim)
             override suspend fun inspectCalendar(row: GuestJournalRecord) =
                 port.inspectCalendar(s, capsule) { canObserve(scope) }?.protectedProof
         }

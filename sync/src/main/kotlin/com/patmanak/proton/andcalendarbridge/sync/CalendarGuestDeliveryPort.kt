@@ -35,13 +35,12 @@ interface CalendarGuestDeliveryPort {
         expected: EventContent, active: () -> Boolean): GuestCalendarEvidence? = null
     suspend fun stage(source: GuestDeliverySource, active: () -> Boolean): GuestDeliveryCapsule?
     suspend fun qualify(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean): Boolean
-    /** Caller has durably claimed Mail. The delivery time proves service acceptance only. */
-    suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean): Long?
-    suspend fun sendMailGuarded(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
-        active: () -> Boolean, beforeDispatch: suspend () -> Boolean): Long? =
-        if (beforeDispatch()) sendMail(source, capsule, active) else null
-    /** Caller has durably claimed Calendar after retaining Mail acceptance. */
-    suspend fun sendCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean): GuestCalendarSubmission
+    /** Qualify and construct the request before invoking the durable claim at dispatch. */
+    suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
+        active: () -> Boolean, claim: suspend () -> Boolean): Long?
+    /** Uses the same dispatch boundary after retaining Mail acceptance. */
+    suspend fun sendCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
+        active: () -> Boolean, claim: suspend () -> Boolean): GuestCalendarSubmission
     suspend fun inspectCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
         retainedProof: String? = null, active: () -> Boolean): GuestCalendarEvidence?
 }

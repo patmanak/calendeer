@@ -103,23 +103,20 @@ internal class ProtonGuestDeliveryAdapter(private val sessions: CatalogSessionSo
         requalify(live(source, active), capsule)
         return true
     }
-    override suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean) =
-        sendMailGuarded(source, capsule, active) { true }
-
-    override suspend fun sendMailGuarded(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean,
-        beforeDispatch: suspend () -> Boolean): Long? {
+    override suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean,
+        claim: suspend () -> Boolean): Long? {
         val run = live(source, active)
         val original = requalify(run, capsule)
         val bytes = codec.mail(capsule)
         try {
-            if (!beforeDispatch()) return null
-            return mail.send(run.session, original.string("sender"), source.recipient, source.method.name, bytes, active)
+            return mail.send(run.session, original.string("sender"), source.recipient, source.method.name, bytes, active, claim)
         } finally { bytes.fill(0) }
     }
-    override suspend fun sendCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean): GuestCalendarSubmission {
+    override suspend fun sendCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
+        active: () -> Boolean, claim: suspend () -> Boolean): GuestCalendarSubmission {
         val run = live(source, active)
         requalify(run, capsule)
-        return write.send(run.session, source.scope.calendar.value, source.event.value, codec.calendar(capsule), active)
+        return write.send(run.session, source.scope.calendar.value, source.event.value, codec.calendar(capsule), active, claim)
     }
     override suspend fun inspectCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, retainedProof: String?,
         active: () -> Boolean): GuestCalendarEvidence? {

@@ -17,18 +17,17 @@ internal class SerializedGuestDelivery(private val auth: SerializedAuthenticatio
         auth.guestOperation(source.scope, active, null as GuestDeliveryCapsule?) { port, lease -> port.stage(source, lease) }
     override suspend fun qualify(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean) =
         auth.guestOperation(source.scope, active, false) { port, lease -> port.qualify(source, capsule, lease) }
-    override suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean) =
-        auth.guestOperation(source.scope, active, null as Long?) { port, lease -> port.sendMail(source, capsule, lease) }
-    override suspend fun sendMailGuarded(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean,
-        beforeDispatch: suspend () -> Boolean) =
+    override suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean,
+        claim: suspend () -> Boolean) =
         auth.guestOperation(source.scope, active, null as Long?) { port, lease ->
-            port.sendMailGuarded(source, capsule, lease, beforeDispatch)
+            port.sendMail(source, capsule, lease, claim)
         }
-    override suspend fun sendCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean): GuestCalendarSubmission {
+    override suspend fun sendCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
+        active: () -> Boolean, claim: suspend () -> Boolean): GuestCalendarSubmission {
         var observed = GuestCalendarSubmission.INSPECT
         try {
             auth.guestOperation(source.scope, active, Unit) { port, lease ->
-                observed = port.sendCalendar(source, capsule, lease)
+                observed = port.sendCalendar(source, capsule, lease, claim)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             if (observed != GuestCalendarSubmission.REJECTED) throw cancelled

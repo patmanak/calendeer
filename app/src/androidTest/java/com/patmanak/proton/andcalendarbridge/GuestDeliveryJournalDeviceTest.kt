@@ -31,10 +31,16 @@ class GuestDeliveryJournalDeviceTest {
                 var mail = 0
                 var calendar = 0
                 val worker = GuestDeliveryWorker(journal, object : GuestDeliveryTransport {
-                    override suspend fun prepareMail(row: GuestJournalRecord) = GuestMailTransmission { mail++; 100L }
-                    override suspend fun prepareCalendar(row: GuestJournalRecord) = GuestCalendarTransmission {
+                    override suspend fun sendMail(row: GuestJournalRecord, active: () -> Boolean, claim: suspend () -> Boolean): Long? {
+                        if (!claim()) return null
+                        mail++
+                        return 100L
+                    }
+                    override suspend fun sendCalendar(row: GuestJournalRecord, active: () -> Boolean,
+                        claim: suspend () -> Boolean): GuestCalendarSubmission {
+                        if (!claim()) return GuestCalendarSubmission.INSPECT
                         calendar++
-                        GuestCalendarSubmission.INSPECT
+                        return GuestCalendarSubmission.INSPECT
                     }
                     override suspend fun inspectCalendar(row: GuestJournalRecord) = "proof"
                 })
@@ -75,17 +81,21 @@ class GuestDeliveryJournalDeviceTest {
                     val inspected = java.util.concurrent.CountDownLatch(1)
                     var contenderFailure: Throwable? = null
                     val port = object : GuestDeliveryTransport {
-                        override suspend fun prepareMail(row: GuestJournalRecord) = GuestMailTransmission { active ->
+                        override suspend fun sendMail(row: GuestJournalRecord, active: () -> Boolean,
+                            claim: suspend () -> Boolean): Long? {
+                            assertTrue(claim())
                             assertTrue(active()); mail++
                             assertEquals(GuestDeliveryPhase.MAIL_UNKNOWN, journal.read(scope, row.owner.id) { true }?.progress?.phase)
                             if (case == "cancel-mail") throw kotlinx.coroutines.CancellationException("fixture")
-                            if (case == "lost-mail") null else 4321L
+                            return if (case == "lost-mail") null else 4321L
                         }
-                        override suspend fun prepareCalendar(row: GuestJournalRecord) = GuestCalendarTransmission { active ->
+                        override suspend fun sendCalendar(row: GuestJournalRecord, active: () -> Boolean,
+                            claim: suspend () -> Boolean): GuestCalendarSubmission {
+                            assertTrue(claim())
                             assertTrue(active()); calendar++
                             assertEquals(GuestDeliveryPhase.CALENDAR_UNKNOWN, journal.read(scope, row.owner.id) { true }?.progress?.phase)
                             if (case == "lost-calendar") throw java.io.IOException("fixture")
-                            if (case == "refused") {
+                            return if (case == "refused") {
                                 val competingWorker = GuestDeliveryWorker(journal, this)
                                 contender = kotlin.concurrent.thread {
                                     try {

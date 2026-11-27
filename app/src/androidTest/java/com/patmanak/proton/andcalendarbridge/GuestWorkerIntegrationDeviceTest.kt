@@ -61,6 +61,8 @@ class GuestWorkerIntegrationDeviceTest {
         var nativeWrites = 0
         var wakes = 0
         var signedReadbackAvailable = false
+        var mailQualificationDown = true
+        var calendarQualificationDown = true
         var savedSource: GuestDeliverySource? = null
         val store = ImportStore(context, importDB)
         var journalStore = TitleUpdateAttemptStore(context, journalDB)
@@ -125,16 +127,23 @@ class GuestWorkerIntegrationDeviceTest {
             override suspend fun qualify(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean) =
                 active() && source == savedSource
 
-            override suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule, active: () -> Boolean): Long {
+            override suspend fun sendMail(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
+                active: () -> Boolean, claim: suspend () -> Boolean): Long? {
                 assertTrue(active())
+                if (mailQualificationDown) throw java.io.IOException("Synthetic Mail qualification failure")
+                if (!claim()) return null
+                assertFalse(claim())
                 assertEquals(GuestDeliveryPhase.MAIL_UNKNOWN,
                     journalStore.guestJournal.read(target, source.attempt) { true }?.progress?.phase)
                 deliveries += source.method
                 return 1234L
             }
             override suspend fun sendCalendar(source: GuestDeliverySource, capsule: GuestDeliveryCapsule,
-                active: () -> Boolean): GuestCalendarSubmission {
+                active: () -> Boolean, claim: suspend () -> Boolean): GuestCalendarSubmission {
                 assertTrue(active())
+                if (calendarQualificationDown) throw java.io.IOException("Synthetic Calendar qualification failure")
+                if (!claim()) return GuestCalendarSubmission.INSPECT
+                assertFalse(claim())
                 val progress = requireNotNull(journalStore.guestJournal.read(target, source.attempt) { true }).progress
                 assertEquals(GuestDeliveryPhase.CALENDAR_UNKNOWN, progress.phase)
                 assertEquals(1234L, progress.deliveryTime)
@@ -183,6 +192,15 @@ class GuestWorkerIntegrationDeviceTest {
             assertEquals(0, calendarWrites)
             assertNull(journalStore.guestJournal.read(target, attempt) { true })
 
+            assertTrue(cycle(worker, network = true).failed)
+            assertEquals(GuestDeliveryPhase.MAIL_READY, journalStore.guestJournal.read(target, attempt) { true }?.progress?.phase)
+            assertTrue(deliveries.isEmpty())
+            mailQualificationDown = false
+            assertTrue(cycle(worker, network = true).failed)
+            assertEquals(GuestDeliveryPhase.CALENDAR_READY, journalStore.guestJournal.read(target, attempt) { true }?.progress?.phase)
+            assertEquals(listOf(GuestMailMethod.REQUEST), deliveries)
+            assertEquals(0, calendarWrites)
+            calendarQualificationDown = false
             assertTrue(cycle(worker, network = true).failed)
             assertEquals(listOf(GuestMailMethod.REQUEST), deliveries)
             assertEquals(1, calendarWrites)

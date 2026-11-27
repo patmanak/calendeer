@@ -11,20 +11,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Preparation must recheck the live source, account and destination and open the frozen request, without submission. */
+/** Qualify the frozen request before requesting a one-shot durable claim. */
 internal interface GuestDeliveryTransport {
-    suspend fun prepareMail(row: GuestJournalRecord): GuestMailTransmission?
-    suspend fun prepareCalendar(row: GuestJournalRecord): GuestCalendarTransmission?
+    suspend fun sendMail(row: GuestJournalRecord, active: () -> Boolean, claim: suspend () -> Boolean): Long?
+    suspend fun sendCalendar(row: GuestJournalRecord, active: () -> Boolean, claim: suspend () -> Boolean): GuestCalendarSubmission
     /** Returns protected evidence only after exact authenticated readback of the frozen guest change. */
     suspend fun inspectCalendar(row: GuestJournalRecord): String?
-}
-
-internal fun interface GuestMailTransmission {
-    suspend fun send(active: () -> Boolean): Long?
-}
-
-internal fun interface GuestCalendarTransmission {
-    suspend fun send(active: () -> Boolean): GuestCalendarSubmission
 }
 
 /** Executes at most one leg. A lost Mail response blocks Calendar, a lost Calendar response permits only inspection. */
@@ -56,24 +48,30 @@ internal class GuestDeliveryWorker(private val journal: GuestDeliveryJournal, pr
             return !revoked.get()
         }
         val writeLease = { requested: CalendarScope -> requested == scope && active() }
+        var claimed = false
         when (row.progress.phase) {
             GuestDeliveryPhase.MAIL_READY -> {
-                if (!active()) return
-                val mail = observe { transport.prepareMail(row) } ?: return
-                if (!currentDraft() || !journal.claimMail(row, writeLease)) return
-                operation.ensureActive()
                 if (!active() || !currentDraft()) return
-                val time = observe { mail.send(::active) } ?: return
+                val time = observe {
+                    transport.sendMail(row, ::active) {
+                        if (claimed || !active() || !currentDraft()) false
+                        else journal.claimMail(row, writeLease).also { claimed = it }
+                    }
+                } ?: return
                 operation.ensureActive()
+                if (!claimed) return
                 val unknown = row.advance(row.progress.claimMail()) ?: return
                 journal.mailAccepted(unknown, time, admitEvidence)
             }
             GuestDeliveryPhase.CALENDAR_READY -> {
                 if (!active()) return
-                val calendar = observe { transport.prepareCalendar(row) } ?: return
-                if (!journal.claimCalendar(row, writeLease)) return
-                operation.ensureActive()
-                if (active() && observe { calendar.send(::active) } == GuestCalendarSubmission.REJECTED) {
+                val outcome = observe {
+                    transport.sendCalendar(row, ::active) {
+                        if (claimed || !active()) false
+                        else journal.claimCalendar(row, writeLease).also { claimed = it }
+                    }
+                }
+                if (claimed && outcome == GuestCalendarSubmission.REJECTED) {
                     val unknown = row.advance(row.progress.claimCalendar()) ?: return
                     pendingRefusals.add(row.owner)
                     withContext(NonCancellable) {

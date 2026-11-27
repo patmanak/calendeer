@@ -115,12 +115,14 @@ internal interface ProtonGuestCalendarApi : BaseRetrofitApi {
 }
 
 internal class ProtonGuestCalendarRemote(private val provider: ApiProvider) {
-    suspend fun send(session: CatalogSession, calendar: String, eventId: String, request: JsonObject, active: () -> Boolean): GuestCalendarSubmission {
+    suspend fun send(session: CatalogSession, calendar: String, eventId: String, request: JsonObject,
+        active: () -> Boolean, claim: suspend () -> Boolean): GuestCalendarSubmission {
         val url = "https://calendar-api.proton.me/calendar/v1/".toHttpUrl().newBuilder()
             .addPathSegment(calendar).addPathSegment("events").addPathSegment("sync").build()
         val attempt = ProtonGuestCalendarDispatchAttempt(url, session.sessionId.id, eventId, request, active)
         try {
             provider.get<ProtonGuestCalendarApi>(sessionId = session.sessionId).invoke(forceNoRetryOnConnectionErrors = true) {
+                if (!transportAllowed(active) || !claim()) throw ProtonSingleDispatchDenied()
                 val response = update(calendar, attempt.requestBody, attempt)
                 response.body()?.close()
                 response.errorBody()?.close()

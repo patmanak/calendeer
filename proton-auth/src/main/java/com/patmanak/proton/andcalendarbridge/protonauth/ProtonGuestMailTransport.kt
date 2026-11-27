@@ -35,9 +35,10 @@ internal class ResolvedGuestMailRecipient(val canonicalEmail: String, val recipi
 
 internal class ProtonGuestMailTransport(private val provider: ApiProvider, private val crypto: CryptoContext) {
     suspend fun send(session: CatalogSession, sender: String, email: String, method: String, payload: ByteArray,
-        allowsTransport: () -> Boolean): Long? = try {
+        allowsTransport: () -> Boolean, claim: suspend () -> Boolean): Long? = try {
         ProtonGuestMailDispatchAttempt(session.sessionId.id, sender, email, method, payload, allowsTransport).use { attempt ->
             provider.get<GuestMailDirectApi>(sessionId = session.sessionId).invoke(forceNoRetryOnConnectionErrors = true) {
+                if (!transportAllowed(allowsTransport) || !claim()) throw ProtonSingleDispatchDenied()
                 val response = send(attempt.requestBody, attempt)
                 response.errorBody()?.close()
                 requireNotNull(response.body()).use {
