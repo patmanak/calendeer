@@ -90,7 +90,9 @@ tests use ELF/ZIP fixtures. Neither suite compiles Proton or qualifies an APK.
 ## Continuous integration
 
 The [verification workflow](../../../.github/workflows/verify.yml) is configured
-for Ubuntu 24.04 and Temurin 21.0.13+9. It downloads the official Linux amd64 Go 1.27.1
+for Ubuntu 24.04 and Temurin 21.0.13+9, using Adoptium's full SemVer selector
+`21.0.13+9.0.LTS` because `setup-java` compares build metadata exactly.
+It downloads the official Linux amd64 Go 1.27.1
 archive and checks SHA-256
 `63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445`, as listed in
 [Go's official download metadata](https://go.dev/dl/?mode=json&include=all).
