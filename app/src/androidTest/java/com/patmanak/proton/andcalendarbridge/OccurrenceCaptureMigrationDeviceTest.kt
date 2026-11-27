@@ -15,15 +15,16 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Independent historical schema-3 DDL; production upgrade is the operation under test. */
+/** Independent historical schema DDL; production upgrade is the operation under test. */
 class OccurrenceCaptureMigrationDeviceTest {
     @Test fun schemaThreePreservesRawIntentPreparationAndSubmissionWithoutInventingOccurrenceContext() = fixture { context, name, raw ->
         LocalCreateStore(context, name).use { store ->
-            assertEquals(4, store.readableDatabase.version)
+            assertEquals(5, store.readableDatabase.version)
             assertEquals(intent, store.readIntent(scope, reservation.localId))
             assertEquals(preparation, store.readPreparation(scope, reservation.localId))
             assertEquals(submission, store.readSubmissionReservation(scope, reservation.localId))
             assertEquals("historical-sealed-request", store.readSubmission(scope, reservation.localId)!!.protectedPayload)
+            assertNull(store.resumeSubmissionPreparation(submission))
             assertNull(store.readOccurrenceContext(scope, reservation.localId))
             store.readableDatabase.rawQuery("SELECT content,occurrence_capture,occurrence_slot FROM local_creates", null).use {
                 assertTrue(it.moveToFirst()); assertEquals(raw, it.getString(0)); assertTrue(it.isNull(1)); assertTrue(it.isNull(2))
@@ -34,8 +35,25 @@ class OccurrenceCaptureMigrationDeviceTest {
         }
     }
 
-    @Test fun interruptedProductionUpgradeRollsBackBothColumnsAndTheIndexBeforeReopening() = fixture { context, name, raw ->
-        object : SQLiteOpenHelper(context, name, null, 4) {
+    @Test fun schemaFourEmptySubmissionCanResumeWithoutReplacingTheHistoricalCapture() =
+        fixture(version = 4, payload = null) { context, name, raw ->
+            LocalCreateStore(context, name).use { store ->
+                assertEquals(5, store.readableDatabase.version)
+                assertEquals(submission, store.readSubmissionReservation(scope, reservation.localId))
+                assertNull(store.readSubmission(scope, reservation.localId))
+                val permit = checkNotNull(store.resumeSubmissionPreparation(submission))
+                val retained = LocalCreateSubmission(submission, "resumed-sealed-request")
+                assertEquals(retained, store.retainSubmission(permit, retained))
+                assertEquals(intent, store.readIntent(scope, reservation.localId))
+                assertEquals(preparation, store.readPreparation(scope, reservation.localId))
+                store.readableDatabase.rawQuery("SELECT captured_content FROM local_create_submissions", null).use {
+                    assertTrue(it.moveToFirst()); assertEquals(raw, it.getString(0))
+                }
+            }
+        }
+
+    @Test fun interruptedProductionUpgradeRollsBackColumnsAndTheIndexBeforeReopening() = fixture { context, name, raw ->
+        object : SQLiteOpenHelper(context, name, null, 5) {
             override fun onCreate(db: SQLiteDatabase) = error("Historical fixture required")
             override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
                 LocalCreateStore(context, name).use { it.onUpgrade(db, old, new) }
@@ -47,11 +65,14 @@ class OccurrenceCaptureMigrationDeviceTest {
             db.rawQuery("PRAGMA table_info(local_creates)", null).use { cursor ->
                 while (cursor.moveToNext()) assertFalse(cursor.getString(1).startsWith("occurrence_"))
             }
+            db.rawQuery("PRAGMA table_info(local_create_submissions)", null).use { cursor ->
+                while (cursor.moveToNext()) assertFalse(cursor.getString(1) == "preparation_epoch")
+            }
             db.rawQuery("SELECT name FROM sqlite_master WHERE name='local_occurrence_slot'", null).use { assertEquals(0, it.count) }
             db.rawQuery("SELECT content FROM local_creates", null).use { assertTrue(it.moveToFirst()); assertEquals(raw, it.getString(0)) }
         }
         LocalCreateStore(context, name).use { store ->
-            assertEquals(4, store.readableDatabase.version); assertEquals(intent, store.readIntent(scope, reservation.localId))
+            assertEquals(5, store.readableDatabase.version); assertEquals(intent, store.readIntent(scope, reservation.localId))
             assertNull(store.readOccurrenceContext(scope, reservation.localId))
         }
     }
@@ -64,7 +85,8 @@ class OccurrenceCaptureMigrationDeviceTest {
     private val preparation = LocalCreatePreparation(intent, AdapterFormat("historical", 1), "historical-sealed-preparation")
     private val submission = LocalCreateSubmissionReservation(intent, MutationId("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), AdapterFormat("historical-submission", 2))
 
-    private fun fixture(block: suspend (Context, String, String) -> Unit) = runBlocking {
+    private fun fixture(version: Int = 3, payload: String? = "historical-sealed-request",
+        block: suspend (Context, String, String) -> Unit) = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>(); val name = "occurrence-migration-${UUID.randomUUID()}.db"
         val raw = JSONObject().put("schema", 1).put("knownEmptyDetails", true).put("reservation", JSONObject().apply {
             put("id", reservation.id.value); put("localId", reservation.localId.value)
@@ -87,6 +109,11 @@ class OccurrenceCaptureMigrationDeviceTest {
                     captured_content TEXT NOT NULL,payload TEXT CHECK(payload IS NULL OR length(trim(payload))>0),
                     PRIMARY KEY(account,calendar,generation,local_event),UNIQUE(account,calendar,generation,attempt),
                     FOREIGN KEY(account,calendar,generation,local_event) REFERENCES local_creates(account,calendar,generation,local_event))""".trimIndent())
+                if (version == 4) {
+                    db.execSQL("ALTER TABLE local_creates ADD COLUMN occurrence_capture TEXT")
+                    db.execSQL("ALTER TABLE local_creates ADD COLUMN occurrence_slot TEXT")
+                    db.execSQL("CREATE UNIQUE INDEX local_occurrence_slot ON local_creates(account,calendar,generation,occurrence_slot)")
+                }
                 db.insertOrThrow("local_creates", null, ContentValues().apply {
                     put("account", scope.account.value); put("calendar", scope.calendar.value); put("generation", scope.generation)
                     put("local_event", reservation.localId.value); put("mutation", reservation.id.value)
@@ -98,9 +125,9 @@ class OccurrenceCaptureMigrationDeviceTest {
                     put("account", scope.account.value); put("calendar", scope.calendar.value); put("generation", scope.generation)
                     put("local_event", reservation.localId.value); put("attempt", submission.attempt.value)
                     put("adapter", submission.format.id); put("version", submission.format.version)
-                    put("captured_content", raw); put("payload", "historical-sealed-request")
+                    put("captured_content", raw); put("payload", payload)
                 })
-                db.version = 3
+                db.version = version
             }
             block(context, name, raw)
         } finally { context.deleteDatabase(name) }

@@ -36,27 +36,29 @@ class LocalCreateSubmissionCoordinatorDeviceTest {
         assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(1, calls)
     }
 
-    @Test fun anInterruptedPreparationLeavesAnImmutableNonretryableGap() = fixture {
+    @Test fun anInterruptedPreparationCanRetryTheSameReservation() = fixture {
         onPrepare = { throw CancellationException("Synthetic cancelled context read") }
         try { prepare(); fail("Cancellation swallowed") } catch (_: CancellationException) { }
         assertNull(retainedSubmission())
         journal.admitCapture = { it == target }
         assertEquals(LocalCreateSubmissionReservation(intent, attempt, preparationFormat), journal.readSubmissionReservation(target, localId))
-        onPrepare = { error("Existing gap must not prepare") }
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+        onPrepare = { receipt() }
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
     }
 
-    @Test fun aReservedGapNeverCallsTheAdapterEvenIfTheFirstCallWasLost() = fixture {
+    @Test fun aReservedGapCanPrepareWhenTheFirstCallWasLost() = fixture {
         journal.admitCapture = { it == target }
         assertNotNull(journal.reserveSubmission(LocalCreateSubmissionReservation(intent, attempt, preparationFormat)))
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(0, calls)
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(1, calls)
     }
 
     @Test fun contentDriftDuringPreparationLeavesTheReservationWithoutPayload() = fixture {
         onPrepare = { snapshot = snapshot!!.copy(content = content.copy(title = "Concurrent local edit")); receipt() }
         assertEquals(LocalCreateSubmissionResult.UNQUALIFIED, prepare()); assertNull(retainedSubmission())
+        assertEquals(LocalCreateSubmissionResult.UNQUALIFIED, prepare()); assertEquals(1, calls)
         snapshot = OwnedLocalEditSnapshot(3, 7, content)
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+        onPrepare = { receipt() }
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
     }
 
     @Test fun cachedSubmissionStillRefusesChangedOrMissingProviderEvidence() = fixture {
@@ -73,18 +75,21 @@ class LocalCreateSubmissionCoordinatorDeviceTest {
         assertEquals(LocalCreateSubmissionResult.INACTIVE, prepare()); assertNull(retainedSubmission())
     }
 
-    @Test fun selectionDriftCannotRetainAndRestorationDoesNotReprepare() = fixture {
+    @Test fun selectionDriftCannotRetainUntilAQualifiedRetry() = fixture {
         onPrepare = { store.setEnabled(target, false); receipt() }
         assertEquals(LocalCreateSubmissionResult.INACTIVE, prepare()); assertNull(retainedSubmission())
         store.setEnabled(target, true)
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+        onPrepare = { receipt() }
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
     }
 
     @Test fun changedDeclaredFormatCannotRetain() = fixture {
         onPrepare = { declaredPreparationFormat = preparationFormat.copy(version = 3); receipt() }
         assertEquals(LocalCreateSubmissionResult.UNQUALIFIED, prepare()); assertNull(retainedSubmission())
+        assertEquals(LocalCreateSubmissionResult.UNQUALIFIED, prepare()); assertEquals(1, calls)
         declaredPreparationFormat = preparationFormat
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+        onPrepare = { receipt() }
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
     }
 
     @Test fun checkpointChangeAfterReadsRefusesTheFrozenSubmission() = fixture {
@@ -92,10 +97,11 @@ class LocalCreateSubmissionCoordinatorDeviceTest {
         assertEquals(LocalCreateSubmissionResult.UNQUALIFIED, prepare()); assertNull(retainedSubmission())
     }
 
-    @Test fun networkFailurePreservesTheGapWithoutRetrying() = fixture {
+    @Test fun networkFailurePreservesTheReservationForTheNextInvocation() = fixture {
         onPrepare = { throw CreatePreparationException(CreatePreparationFailure.NETWORK) }
         assertEquals(LocalCreateSubmissionResult.UNAVAILABLE, prepare()); assertNull(retainedSubmission())
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+        onPrepare = { receipt() }
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
     }
 
     @Test fun currentAdmissionAndCapabilityGateBeforeReservationAndProviderAccess() = fixture {
@@ -129,8 +135,8 @@ class LocalCreateSubmissionCoordinatorDeviceTest {
                 }
             }
             assertEquals(LocalCreateSubmissionResult.UNQUALIFIED, prepare()); assertNull(retainedSubmission())
-            onPrepare = { error("Never reconstruct a refused receipt") }
-            assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+            onPrepare = { receipt() }
+            assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
         }
     }
 
@@ -144,7 +150,8 @@ class LocalCreateSubmissionCoordinatorDeviceTest {
                 assertEquals(LocalCreateSubmissionResult.INACTIVE, prepare())
                 assertNull(retainedSubmission())
             }
-            assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+            onPrepare = { receipt() }
+            assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
         }
     }
 

@@ -237,17 +237,16 @@ internal class LocalCreateStaging(
             qualify()?.let { return it }
             val existing = journal.readSubmissionReservation(target, localId)
             if (existing != null && existing != reservation) return LocalCreateSubmissionResult.UNQUALIFIED
-            if (existing != null) {
-                val retained = journal.readSubmission(target, localId)
-                qualify()?.let { return it }
-                return if (retained != null) LocalCreateSubmissionResult.RETAINED else LocalCreateSubmissionResult.UNRESOLVED
-            }
-            val permit = journal.reserveSubmission(reservation)
+            val freshPermit = if (existing == null) journal.reserveSubmission(reservation) else null
+            val permit = freshPermit ?: journal.resumeSubmissionPreparation(reservation)
             if (permit == null) {
-                // Another helper won. Never acquire its preparation right or regenerate a blob.
                 val retained = journal.readSubmission(target, localId)
                 qualify()?.let { return it }
-                return if (retained != null) LocalCreateSubmissionResult.RETAINED else LocalCreateSubmissionResult.UNRESOLVED
+                return when (retained?.reservation) {
+                    reservation -> LocalCreateSubmissionResult.RETAINED
+                    null -> LocalCreateSubmissionResult.UNRESOLVED
+                    else -> LocalCreateSubmissionResult.UNQUALIFIED
+                }
             }
             qualify()?.let { return it }
             val prepared = port.prepareSubmission(reservation.draft)

@@ -67,6 +67,24 @@ class CapturedCreateDispatchIntegrationDeviceTest {
         assertEquals(CreateSubmissionObservation.Unknown, submit()); assertNull(record()); assertEquals(0, sends)
         assertEquals(before, providerSnapshot()); assertEquals(1, calls)
     }
+
+    @Test fun failedPreparationCommitResumesAfterReopenAndAllowsExactlyOneSend() = fixture {
+        failPreparation(true)
+        assertEquals(LocalCreateSubmissionResult.UNAVAILABLE, prepare())
+        assertNull(retainedSubmission()); assertNull(record()); assertEquals(0, sends)
+        failPreparation(false); reopen()
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare())
+        val retained = checkNotNull(retainedSubmission())
+        assertEquals(LocalCreateSubmissionReservation(intent, attempt, preparationFormat), retained.reservation)
+        assertTrue(submit() is CreateSubmissionObservation.Verified)
+        assertEquals(CreateAttemptState.OUTCOME_UNKNOWN, checkNotNull(record()).state)
+        reopen()
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare())
+        assertEquals(retained, retainedSubmission())
+        assertTrue(submit() is CreateSubmissionObservation.Verified)
+        assertEquals(2, calls); assertEquals(1, sends); assertEquals(1, inspections)
+    }
+
     private class Fixture(val context: Context) {
         private val token = UUID.randomUUID().toString()
         private val importName = "dispatch-integration-import-$token.db"

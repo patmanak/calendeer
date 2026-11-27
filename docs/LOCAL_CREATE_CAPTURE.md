@@ -280,14 +280,16 @@ captured identities are refused. The additive migrations from v1 and v2 preserve
 raw captured content and any historical preparation without inventing submission
 work. Protected local preparations v1/v2 are never opened, promoted or converted.
 
-Only the inserting invocation receives a volatile ticket bound to that SQLite
-helper and reservation. It is consumed once before payload retention, including
-when a transaction fails or is cancelled. The first opaque payload is immutable
-and remains distinct from `CreateAttemptRecord`. A reopened reservation without
-payload returns `UNRESOLVED`; it never yields another ticket, calls the adapter
-again or adopts a new attempt identity. Resolution of such gaps is future work.
-A completed payload can be reused without new context reads or crypto through
-the preparation port, after qualification of current local session and evidence.
+The first insertion grants a volatile preparation permit bound to that SQLite
+helper, reservation and preparation epoch. A later invocation can qualify the
+same intent and advance its epoch atomically while the exact reservation has
+no payload. Schema v5 adds that epoch and preserves existing identities and
+payloads. Advancing it fences any earlier permit, including one still held by
+another helper. Each permit is consumed once before payload retention, including
+when that transaction fails or is cancelled. The first stored opaque payload
+is immutable and remains distinct from `CreateAttemptRecord`. Once stored, it
+can be reused after qualification without new context reads or crypto through
+the preparation port.
 
 Both fresh staging and reuse require the exact capture, current account/session,
 permissions, available enabled selection, compatible import checkpoint and stable
@@ -301,8 +303,9 @@ this does not establish atomicity against another process or an external editor.
 
 The staging operation does not insert anything into the dispatch journal or
 qualify an existing admission. Freshly completed staging can retain a volatile
-dispatch lease in the same owner, as described below. Cached payloads and
-interrupted reservations never grant that lease.
+dispatch lease in the same owner, as described below. An interrupted reservation
+must first complete preparation under a current permit. Cached payloads carry
+no fresh lease.
 
 ## Explicit captured dispatch
 

@@ -229,7 +229,7 @@ class OccurrenceCaptureDeviceTest {
         assertEquals(0, port.sends); assertEquals(CreateAttemptState.PREPARED, attempts.read(scope, attempt)!!.state)
     }
 
-    @Test fun readOnlyOccurrenceKeepsItsOneShotPreparationRight() = fixture {
+    @Test fun readOnlyOccurrenceCannotReservePreparation() = fixture {
         assertEquals(LocalEditCaptureResult.RETAINED, capture())
         val owner = coordinator()
         val port = SubmissionPort()
@@ -245,18 +245,24 @@ class OccurrenceCaptureDeviceTest {
         assertEquals(1, port.prepares)
     }
 
-    @Test fun interruptedOccurrenceSubmissionReservationNeverRegeneratesAfterReopen() = fixture {
+    @Test fun interruptedOccurrencePreparationResumesTheSameReservationAfterReopen() = fixture {
         assertEquals(LocalEditCaptureResult.RETAINED, capture())
+        val captured = checkNotNull(retained())
         val port = SubmissionPort(); val owner = coordinator(); val attempt = MutationId(UUID.randomUUID().toString())
         port.onPrepare = { throw java.io.IOException("Synthetic preparation interruption") }
         assertEquals(LocalCreateSubmissionResult.UNAVAILABLE, owner.stageLocalCreateSubmission(scope, localId, id, attempt, port))
         journal.close(); journal = LocalCreateStore(context, name)
         port.onPrepare = {}
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, coordinator().stageLocalCreateSubmission(scope, localId, id, attempt, port))
-        assertEquals(1, port.prepares); assertEquals(0, port.sends)
+        val reopened = coordinator()
+        editable = false
+        assertEquals(LocalCreateSubmissionResult.INACTIVE, reopened.stageLocalCreateSubmission(scope, localId, id, attempt, port))
+        assertEquals(1, port.prepares)
+        editable = true
+        assertEquals(LocalCreateSubmissionResult.RETAINED, reopened.stageLocalCreateSubmission(scope, localId, id, attempt, port))
+        assertEquals(2, port.prepares); assertEquals(0, port.sends)
         journal.admitCapture = { true }
-        assertTrue(journal.readSubmissionReservation(scope, localId)!!.isOccurrence)
-        assertNull(journal.readSubmission(scope, localId))
+        val reservation = checkNotNull(journal.readSubmission(scope, localId)).reservation
+        assertTrue(reservation.isOccurrence); assertEquals(captured, reservation.intent); assertEquals(attempt, reservation.attempt)
     }
 
     @Test fun consentRevokedDuringTheLastNativeInspectionCannotReachTheClaim() = fixture {

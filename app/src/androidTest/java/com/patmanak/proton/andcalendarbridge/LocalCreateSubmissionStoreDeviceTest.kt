@@ -75,17 +75,36 @@ class LocalCreateSubmissionStoreDeviceTest {
         assertNotNull(store.reserveSubmission(reservation))
     }
 
-    @Test fun durableReservedGapReopensWithoutRecreatingPermitOrPayload() = fixture { context, name, store ->
+    @Test fun durableReservedGapReopensAndResumesTheSameSubmission() = fixture { context, name, store ->
         store.capture(); val original = contentPayload(store)
         assertNotNull(store.reserveSubmission(reservation)); assertNull(store.reserveSubmission(reservation))
         assertEquals(reservation, store.readSubmissionReservation(scope, capture.localId)); assertNull(store.readSubmission(scope, capture.localId))
         store.close()
         LocalCreateStore(context, name).use { reopened ->
-            assertEquals(4, reopened.readableDatabase.version)
+            assertEquals(5, reopened.readableDatabase.version)
             assertEquals(reservation, reopened.readSubmissionReservation(scope, capture.localId))
             assertNull(reopened.reserveSubmission(reservation)); assertNull(reopened.readSubmission(scope, capture.localId))
             assertEquals(original, contentPayload(reopened)); assertEquals(intent, reopened.readIntent(scope, capture.localId))
             assertFalse(reopened.reserve(capture))
+            val permit = checkNotNull(reopened.resumeSubmissionPreparation(reservation))
+            assertEquals(submission, reopened.retainSubmission(permit, submission))
+            assertNull(reopened.resumeSubmissionPreparation(reservation))
+        }
+    }
+
+    @Test fun resumedPreparationFencesEarlierPermitsBeforeAndAfterRetention() = fixture { context, name, store ->
+        store.capture()
+        val original = checkNotNull(store.reserveSubmission(reservation))
+        val stale = submission.copy(protectedPayload = "synthetic-stale-payload")
+        LocalCreateStore(context, name).use { other ->
+            val resumed = checkNotNull(other.resumeSubmissionPreparation(reservation))
+            refused { store.retainSubmission(original, stale) }
+            assertNull(store.readSubmission(scope, capture.localId))
+            val latest = checkNotNull(store.resumeSubmissionPreparation(reservation))
+            assertEquals(submission, store.retainSubmission(latest, submission))
+            refused { other.retainSubmission(resumed, stale) }
+            assertEquals(submission, other.readSubmission(scope, capture.localId))
+            assertNull(other.resumeSubmissionPreparation(reservation))
         }
     }
 
@@ -121,7 +140,10 @@ class LocalCreateSubmissionStoreDeviceTest {
             reservation.copy(intent = intent.copy(reservation = capture.copy(timestamp = capture.timestamp.plusSeconds(1)))),
             reservation.copy(format = reservation.format.copy(version = 3)), reservation.copy(format = AdapterFormat("foreign-format", 2)),
             reservation.copy(attempt = MutationId("22222222-3333-4444-5555-666666666666")))
-        for (candidate in candidates) refused { store.reserveSubmission(candidate) }
+        for (candidate in candidates) {
+            refused { store.reserveSubmission(candidate) }
+            refused { store.resumeSubmissionPreparation(candidate) }
+        }
         assertEquals(reservation, store.readSubmissionReservation(scope, capture.localId))
         assertNull(store.reserveSubmission(reservation)); assertNull(store.readSubmission(scope, capture.localId))
         assertEquals(intent, store.readIntent(scope, capture.localId))
@@ -217,7 +239,17 @@ class LocalCreateSubmissionStoreDeviceTest {
         assertNotNull(store.reserveSubmission(reservation)); assertNull(store.reserveSubmission(reservation))
     }
 
-    @Test fun deniedPayloadLeaseConsumesPermitButPreservesInspectOnlyGap() = fixture { _, _, store ->
+    @Test fun revokedPreparationAdmissionRollsBackTheResume() = fixture { _, _, store ->
+        store.capture()
+        val original = checkNotNull(store.reserveSubmission(reservation))
+        var calls = 0
+        store.admitCapture = { ++calls == 1 }
+        refused { store.resumeSubmissionPreparation(reservation) }
+        store.admitCapture = { true }
+        assertEquals(submission, store.retainSubmission(original, submission))
+    }
+
+    @Test fun deniedPayloadLeaseConsumesPermitButPreservesReservation() = fixture { _, _, store ->
         store.capture(); val permit = checkNotNull(store.reserveSubmission(reservation))
         store.admitCapture = { false }; refused { store.retainSubmission(permit, submission) }
         store.admitCapture = { true }
@@ -237,7 +269,7 @@ class LocalCreateSubmissionStoreDeviceTest {
         assertNotNull(store.reserveSubmission(reservation)); assertNull(store.reserveSubmission(reservation))
     }
 
-    @Test fun cancellationAfterReservationCommitBeforeTicketDeliveryCannotReacquirePreparation() = fixture { _, _, store ->
+    @Test fun cancellationAfterReservationCommitBeforeTicketDeliveryLeavesAResumableLink() = fixture { _, _, store ->
         store.capture()
         val child = Job(currentCoroutineContext()[Job])
         val deliveries = java.util.concurrent.atomic.AtomicInteger()
@@ -260,6 +292,8 @@ class LocalCreateSubmissionStoreDeviceTest {
         assertEquals(reservation, store.readSubmissionReservation(scope, capture.localId))
         assertNull(store.readSubmission(scope, capture.localId)); assertNull(store.reserveSubmission(reservation))
         assertEquals(intent, store.readIntent(scope, capture.localId))
+        val resumed = checkNotNull(store.resumeSubmissionPreparation(reservation))
+        assertEquals(submission, store.retainSubmission(resumed, submission))
     }
 
     @Test fun cancellationBeforePayloadCommitConsumesPermitAndKeepsDurableGap() = fixture { _, _, store ->
@@ -283,7 +317,7 @@ class LocalCreateSubmissionStoreDeviceTest {
         store.admitCapture = { true }; assertEquals(submission, store.readSubmission(scope, capture.localId))
     }
 
-    @Test fun failedReservationInsertDoesNotInventAPermitAndPayloadFailureCannotReacquireOne() = fixture { context, name, store ->
+    @Test fun failedReservationInsertHasNoLinkAndFailedPayloadCanResumeAfterReopen() = fixture { context, name, store ->
         store.capture(); val original = contentPayload(store)
         store.writableDatabase.execSQL("CREATE TRIGGER refuse_submission BEFORE INSERT ON local_create_submissions BEGIN SELECT RAISE(ABORT,'fixture'); END")
         refused { store.reserveSubmission(reservation) }; assertNull(store.readSubmissionReservation(scope, capture.localId))
@@ -299,6 +333,8 @@ class LocalCreateSubmissionStoreDeviceTest {
         LocalCreateStore(context, name).use { reopened ->
             assertEquals(reservation, reopened.readSubmissionReservation(scope, capture.localId)); assertNull(reopened.readSubmission(scope, capture.localId))
             assertNull(reopened.reserveSubmission(reservation)); refused { reopened.retainSubmission(permit, submission) }
+            val resumed = checkNotNull(reopened.resumeSubmissionPreparation(reservation))
+            assertEquals(submission, reopened.retainSubmission(resumed, submission))
         }
     }
 
@@ -350,7 +386,7 @@ class LocalCreateSubmissionStoreDeviceTest {
                 db.version = 2
             }
             LocalCreateStore(context, name).use { store ->
-                assertEquals(4, store.readableDatabase.version)
+                assertEquals(5, store.readableDatabase.version)
                 for (record in records) {
                     assertEquals(record, store.readIntent(scope, record.reservation.localId))
                     assertEquals(raw.getValue(record.reservation.localId), contentPayload(store, record.reservation.localId))

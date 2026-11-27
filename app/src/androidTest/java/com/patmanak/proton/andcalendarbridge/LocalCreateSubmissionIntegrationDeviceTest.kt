@@ -44,8 +44,10 @@ class LocalCreateSubmissionIntegrationDeviceTest {
         onPrepare = { mutate(ContentValues().apply { put(Events.TITLE, "Concurrent synthetic edit") }); receipt() }
         assertEquals(LocalCreateSubmissionResult.UNQUALIFIED, prepare()); assertNull(retainedSubmission())
         assertEquals("Concurrent synthetic edit", field(Events.TITLE)); assertEquals("1", field(Events.DIRTY))
+        assertEquals(LocalCreateSubmissionResult.UNQUALIFIED, prepare()); assertEquals(1, calls)
         mutate(ContentValues().apply { put(Events.TITLE, content.title) })
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+        onPrepare = { receipt() }
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
     }
 
     @Test fun retainedWorkCannotQualifyADeletedRowOrNewPersonalReminder() = fixture {
@@ -72,13 +74,13 @@ class LocalCreateSubmissionIntegrationDeviceTest {
         journal.admitCapture = { it == target }; assertNull(journal.readSubmissionReservation(target, localId))
     }
 
-    @Test fun failedPayloadCommitIsInspectOnlyAfterReopen() = fixture {
+    @Test fun failedPayloadCommitCanResumeAfterReopen() = fixture {
         failPreparation(true)
         assertEquals(LocalCreateSubmissionResult.UNAVAILABLE, prepare()); assertNull(retainedSubmission())
         failPreparation(false); reopen()
-        assertEquals(LocalCreateSubmissionResult.UNRESOLVED, prepare()); assertEquals(1, calls)
+        assertEquals(LocalCreateSubmissionResult.RETAINED, prepare()); assertEquals(2, calls)
         assertEquals("1", field(Events.DIRTY)); assertNull(field(Events._SYNC_ID))
-        assertNull(retainedSubmission())
+        assertEquals(LocalCreateSubmissionReservation(intent, attempt, preparationFormat), retainedSubmission()?.reservation)
     }
     private class Fixture(val context: Context) {
         private val token = UUID.randomUUID().toString()

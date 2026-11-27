@@ -225,10 +225,11 @@ no atomic server lock against a concurrent external edit.
 
 Claim commits UNKNOWN before any transport call. Responses are protected evidence;
 both success and lost replies remain UNKNOWN at this stage. Replaying that work
-does not prepare, read fresh remote context or send again. A reservation with no
-retained payload cannot regenerate one; a retained unclaimed payload may use the
-existing explicit qualified resume policy. Occurrence staging checks editable
-consent before reserving this right and during qualification and retention.
+does not prepare, read fresh remote context or send again. Before a payload is
+retained, a qualified retry can resume preparation for the original reservation
+under a new preparation epoch. A retained unclaimed payload may use the existing
+explicit qualified resume policy. Occurrence staging checks editable consent
+before reservation and during qualification and retention.
 
 ## Independent occurrence readback
 

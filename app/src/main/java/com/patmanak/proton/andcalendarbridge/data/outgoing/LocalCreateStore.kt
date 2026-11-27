@@ -19,25 +19,24 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** Volatile permission held only by the invocation that inserted the durable link.
- * It cannot be obtained from a reader, reused, transferred to another helper or reopened.
- */
+/** Volatile permission to retain one preparation, bound to the helper and its durable epoch. */
 class LocalCreateSubmissionPermit internal constructor(private val owner: Any,
-    private val reservation: LocalCreateSubmissionReservation) {
+    private val reservation: LocalCreateSubmissionReservation, private val preparationEpoch: Long) {
     private val consumed = AtomicBoolean()
-    internal fun consume(owner: Any, reservation: LocalCreateSubmissionReservation) {
+    internal fun consume(owner: Any, reservation: LocalCreateSubmissionReservation): Long {
         check(this.owner === owner && this.reservation == reservation) { "Foreign local submission permit" }
         check(consumed.compareAndSet(false, true)) { "Local submission permit is consumed" }
+        return preparationEpoch
     }
     override fun toString() = "LocalCreateSubmissionPermit(REDACTED)"
 }
 
 /** Backup-excluded local capture journal, separate from remote dispatch and the import database.
- * Reserving identity permanently consumes the right to attempt a Provider stamp. Existing work is
- * inspect-only; no erase, resume, dispatch, row-ID fallback or automatic intent replacement exists.
+ * The initial capture reservation consumes the right to attempt a Provider stamp. Retrying
+ * submission preparation requires the original intent and a durable link with no sealed payload.
  */
 class LocalCreateStore(context: Context, name: String = "calendar-local-create-v1.db") :
-    SQLiteOpenHelper(context, name, null, 4) {
+    SQLiteOpenHelper(context, name, null, 5) {
     private val lock = Mutex()
     private val submissionPermitOwner = Any()
     @Volatile var admitCapture: (CalendarScope) -> Boolean = { true }
@@ -66,7 +65,7 @@ class LocalCreateStore(context: Context, name: String = "calendar-local-create-v
         occurrenceIndex(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..3 && newVersion == 4) { "Explicit local create journal migration required" }
+        check(oldVersion in 1..4 && newVersion == 5) { "Explicit local create journal migration required" }
         if (oldVersion == 1) {
             db.execSQL("ALTER TABLE local_creates ADD COLUMN prep_adapter TEXT")
             db.execSQL("ALTER TABLE local_creates ADD COLUMN prep_version INTEGER")
@@ -75,9 +74,12 @@ class LocalCreateStore(context: Context, name: String = "calendar-local-create-v
                 OR (prep_adapter IS NOT NULL AND prep_version IS NOT NULL AND prep_payload IS NOT NULL AND prep_version > 0))""".trimIndent())
         }
         if (oldVersion < 3) createSubmissions(db)
-        db.execSQL("ALTER TABLE local_creates ADD COLUMN occurrence_capture TEXT")
-        db.execSQL("ALTER TABLE local_creates ADD COLUMN occurrence_slot TEXT")
-        occurrenceIndex(db)
+        else db.execSQL("ALTER TABLE local_create_submissions ADD COLUMN $PREPARATION_EPOCH_COLUMN")
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE local_creates ADD COLUMN occurrence_capture TEXT")
+            db.execSQL("ALTER TABLE local_creates ADD COLUMN occurrence_slot TEXT")
+            occurrenceIndex(db)
+        }
     }
     private fun occurrenceIndex(db: SQLiteDatabase) = db.execSQL("CREATE UNIQUE INDEX local_occurrence_slot ON local_creates(account,calendar,generation,occurrence_slot)")
     private fun createSubmissions(db: SQLiteDatabase) {
@@ -87,6 +89,7 @@ class LocalCreateStore(context: Context, name: String = "calendar-local-create-v
                 generation INTEGER NOT NULL CHECK(generation >= 0), local_event TEXT NOT NULL,
                 attempt TEXT NOT NULL, adapter TEXT NOT NULL, version INTEGER NOT NULL CHECK(version > 0),
                 captured_content TEXT NOT NULL, payload TEXT CHECK(payload IS NULL OR length(trim(payload)) > 0),
+                $PREPARATION_EPOCH_COLUMN,
                 PRIMARY KEY(account, calendar, generation, local_event),
                 UNIQUE(account, calendar, generation, attempt),
                 FOREIGN KEY(account, calendar, generation, local_event)
@@ -116,7 +119,7 @@ class LocalCreateStore(context: Context, name: String = "calendar-local-create-v
         }
     }
 
-    /** Reserve before adapter IO. Existing work is inspect-only, including a reservation with no payload. */
+    /** Reserve before adapter IO. Only the first insertion grants a preparation permit here. */
     suspend fun reserveSubmission(value: LocalCreateSubmissionReservation): LocalCreateSubmissionPermit? =
         mutation(value.intent.reservation.scope) { db ->
             val intent = value.intent
@@ -141,8 +144,21 @@ class LocalCreateStore(context: Context, name: String = "calendar-local-create-v
                     put("attempt", value.attempt.value); put("adapter", value.format.id); put("version", value.format.version)
                     put("captured_content", captured.content); putNull("payload")
                 })
-                LocalCreateSubmissionPermit(submissionPermitOwner, value)
+                LocalCreateSubmissionPermit(submissionPermitOwner, value, 0)
             }
+        }
+
+    /** Advance the preparation epoch of the exact link while it still has no sealed payload. */
+    internal suspend fun resumeSubmissionPreparation(value: LocalCreateSubmissionReservation): LocalCreateSubmissionPermit? =
+        mutation(value.intent.reservation.scope) { db ->
+            val capture = value.intent.reservation
+            val row = readSubmissionRow(db, capture.scope, capture.localId) ?: return@mutation null
+            check(row.reservation == value) { "Local submission reservation is immutable" }
+            if (row.payload != null) return@mutation null
+            val nextEpoch = Math.incrementExact(row.preparationEpoch)
+            val change = ContentValues().apply { put("preparation_epoch", nextEpoch) }
+            check(updateSubmissionPreparation(db, row, row.preparationEpoch, change) == 1) { "Submission preparation changed" }
+            LocalCreateSubmissionPermit(submissionPermitOwner, value, nextEpoch)
         }
 
     suspend fun readSubmissionReservation(scope: CalendarScope, localId: LocalEventId): LocalCreateSubmissionReservation? =
@@ -153,22 +169,30 @@ class LocalCreateStore(context: Context, name: String = "calendar-local-create-v
             row.payload?.let { LocalCreateSubmission(row.reservation, it) }
         } }
 
-    /** The permit is consumed even if the transaction fails or is cancelled. Lost commits stay unresolved. */
+    /** The permit is consumed even if the transaction fails or is cancelled. */
     suspend fun retainSubmission(permit: LocalCreateSubmissionPermit, value: LocalCreateSubmission): LocalCreateSubmission {
-        permit.consume(submissionPermitOwner, value.reservation)
+        val preparationEpoch = permit.consume(submissionPermitOwner, value.reservation)
         return mutation(value.reservation.intent.reservation.scope) { db ->
-            val identity = value.reservation.intent.reservation
-            val row = checkNotNull(readSubmissionRow(db, identity.scope, identity.localId)) { "Submission reservation missing" }
-            check(row.reservation == value.reservation && row.payload == null) { "Submission reservation is immutable" }
-            check(db.update("local_create_submissions", ContentValues().apply { put("payload", value.protectedPayload) },
-                "$IDENTITY AND attempt=? AND adapter=? AND version=? AND payload IS NULL",
-                identity(identity.scope, identity.localId) + arrayOf(value.reservation.attempt.value,
-                    value.reservation.format.id, value.reservation.format.version.toString())) == 1) { "Submission reservation changed" }
+            val capture = value.reservation.intent.reservation
+            val row = checkNotNull(readSubmissionRow(db, capture.scope, capture.localId)) { "Submission reservation missing" }
+            check(row.reservation == value.reservation) { "Submission reservation is immutable" }
+            val change = ContentValues().apply { put("payload", value.protectedPayload) }
+            check(updateSubmissionPreparation(db, row, preparationEpoch, change) == 1) { "Submission preparation changed" }
             value
         }
     }
 
-    private data class LocalSubmissionRow(val reservation: LocalCreateSubmissionReservation, val payload: String?) {
+    private fun updateSubmissionPreparation(db: SQLiteDatabase, row: LocalSubmissionRow, epoch: Long, change: ContentValues): Int {
+        val reservation = row.reservation
+        val capture = reservation.intent.reservation
+        return db.update("local_create_submissions", change,
+            "$IDENTITY AND attempt=? AND adapter=? AND version=? AND captured_content=? AND preparation_epoch=? AND payload IS NULL",
+            identity(capture.scope, capture.localId) + arrayOf(reservation.attempt.value, reservation.format.id,
+                reservation.format.version.toString(), row.capturedContent, epoch.toString()))
+    }
+
+    private data class LocalSubmissionRow(val reservation: LocalCreateSubmissionReservation, val capturedContent: String,
+        val preparationEpoch: Long, val payload: String?) {
         override fun toString() = "LocalSubmissionRow(REDACTED)"
     }
     private fun readSubmissionRow(db: SQLiteDatabase, scope: CalendarScope, localId: LocalEventId): LocalSubmissionRow? =
@@ -185,7 +209,10 @@ class LocalCreateStore(context: Context, name: String = "calendar-local-create-v
                     else LocalCreateSubmissionReservation.forOccurrence(intent, attempt, format)
                 val payloadIndex = cursor.getColumnIndexOrThrow("payload")
                 val payload = if (cursor.isNull(payloadIndex)) null else string("payload").also { check(it.isNotBlank()) }
-                LocalSubmissionRow(reservation, payload)
+                val epochIndex = cursor.getColumnIndexOrThrow("preparation_epoch")
+                check(cursor.getType(epochIndex) == Cursor.FIELD_TYPE_INTEGER)
+                val epoch = cursor.getLong(epochIndex).also { check(it >= 0) }
+                LocalSubmissionRow(reservation, captured.content, epoch, payload)
             }
         }
     private fun submissionAttemptExists(db: SQLiteDatabase, scope: CalendarScope, attempt: String) =
@@ -353,7 +380,10 @@ class LocalCreateStore(context: Context, name: String = "calendar-local-create-v
     private suspend fun <T> access(action: (SQLiteDatabase) -> T): T = withContext(Dispatchers.IO) {
         lock.withLock { action(writableDatabase) }
     }
-    private companion object { const val IDENTITY = "account=? AND calendar=? AND generation=? AND local_event=?" }
+    private companion object {
+        const val IDENTITY = "account=? AND calendar=? AND generation=? AND local_event=?"
+        const val PREPARATION_EPOCH_COLUMN = "preparation_epoch INTEGER NOT NULL DEFAULT 0 CHECK(preparation_epoch >= 0)"
+    }
 }
 
 /** Versioned captured content only; historical schema 1 remains the known-empty encoding. */
