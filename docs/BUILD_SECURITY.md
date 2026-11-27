@@ -136,9 +136,22 @@ OSV comparison returned 15 standard-library and 13 toolchain advisories for
 Go 1.27.1, and no matches for Go 1.27.4 in either query. [Go release history](https://go.dev/doc/devel/release#go1.27.0)
 
 CIRCL v1.6.2, x/crypto v0.41.0 and x/text v0.28.0 keep their existing pins.
-Their version-level advisory matches still require applicability review or a
-separately qualified update before public distribution. Source and ABI review,
-cryptographic runtime tests and advisory applicability have separate evidence.
+The 2026-11-28 review checked the exact selected AAR, the dependency graph from
+the Go mobile binding entry points and Go function tables for all four ABIs.
+The [Go vulnerability database](https://vuln.go.dev/index/modules.json) returned
+22 version matches. The affected CIRCL P-384, x/crypto SSH and legacy OpenPGP,
+and x/text normalization and PRECIS packages were absent from the reviewed
+module graph and function tables. Proton's OpenPGP implementation is a separate
+package. The review found no reachable affected package from these module pins.
+
+The Go standard library separately vendors
+[x/text v0.37.0](https://github.com/golang/go/blob/go1.27.4/src/vendor/modules.txt#L28-L32).
+Its normalization code is linked in all four ABIs and predates the
+[iterator fix](https://go.googlesource.com/text/+/5ae8e578e495731553eddba11b2d0e86c91a00ce).
+The reviewed callers use the form and decomposition paths. The analysis found
+no JNI path to the affected iterator, with inlining limiting what the function
+tables can prove. Before public distribution, qualify a Go build with the
+vendored fix or record a release decision on this residual uncertainty.
 
 The following earlier analysis concerns only the archived upstream reference,
 not the selected source-built replacement. Its
