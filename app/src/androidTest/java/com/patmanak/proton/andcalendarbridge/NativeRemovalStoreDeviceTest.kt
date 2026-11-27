@@ -79,9 +79,10 @@ class NativeRemovalStoreDeviceTest {
             trigger.forEach { db.execSQL(it) }
             if (version == 18) for (table in listOf("personal_edit_preparations", "personal_update_acknowledgements", "personal_update_acknowledgement_history", "delete_acknowledgements", "local_time_edit_preparations", "time_update_acknowledgements", "time_update_acknowledgement_history", "local_text_edit_preparations", "text_update_acknowledgements", "text_update_acknowledgement_history")) db.execSQL("DROP TABLE $table")
             val before = rows(db, "calendars")
+            db.execSQL("DROP TABLE guest_acknowledgement_receipts")
             db.version = version; store.close()
             ImportStore(context, name).use { reopened ->
-                assertEquals(28, reopened.readableDatabase.version)
+                assertEquals(29, reopened.readableDatabase.version)
                 assertTrue(reopened.pendingNativeRemovals().isEmpty())
                 assertEquals(before, rows(reopened.readableDatabase, "calendars").map { it.dropLast(1) })
                 reopened.queueNativeRemovals()

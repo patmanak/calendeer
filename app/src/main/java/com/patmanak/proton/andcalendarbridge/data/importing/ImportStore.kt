@@ -38,7 +38,7 @@ enum class LocalTimePreparationAdmission { ELIGIBLE, STORED, HISTORICAL, INACTIV
 enum class PersonalPreparationAdmission { ELIGIBLE, STORED, HISTORICAL, INACTIVE, UNQUALIFIED, CONFLICT }
 
 class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
-    SQLiteOpenHelper(context, name, null, 28), SyncStore {
+    SQLiteOpenHelper(context, name, null, 29), SyncStore {
     private val lock = Mutex()
     /** Derived read-only status; never changes an intent, capsule or acknowledgement. */
     suspend fun hasUnsupportedLegacyUpdates(scope: CalendarScope): Boolean {
@@ -715,12 +715,14 @@ class ImportStore(context: Context, name: String = "calendar-import-v1.db") :
         nativeAcknowledged: Boolean = false): Boolean =
         stagingMutation(intent.scope) { db -> localMutations.guestAcknowledgementSource(db, intent, verified, nativeAcknowledged) }
 
-    internal suspend fun replaceUnsentGuestDraft(intent: LocalEditIntent, replacement: LocalEditIntent) =
+    internal suspend fun replaceUnsentGuestDraft(intent: LocalEditIntent, replacement: LocalEditIntent?) =
         stagingMutation(intent.scope) { db -> replaceGuestDraft(db, localMutations, conflicts(db), intent, replacement) }
 
     internal suspend fun restoreGuestAcknowledgement(intent: LocalEditIntent, verified: RemoteChange.Upsert,
-        nativeAcknowledged: Boolean): Boolean =
-        stagingMutation(intent.scope) { db -> localMutations.restoreGuestAcknowledgement(db, intent, verified, nativeAcknowledged) }
+        nativeAcknowledged: Boolean, receipt: GuestAcknowledgementReceipt) =
+        stagingMutation(intent.scope) { db -> localMutations.restoreGuestAcknowledgement(db, intent, verified, nativeAcknowledged, receipt) }
+    internal suspend fun guestAcknowledgement(owner: PersonalUpdateAttemptIdentity, proofHash: String) =
+        access { db -> ImportGuestAcknowledgementSql.find(db, owner, proofHash) }
 
     /** Retention only; no family-membership proof, preparation or dispatch authority. */
     suspend fun captureSeriesEdit(intent: LocalEditIntent): LocalEditIntent {

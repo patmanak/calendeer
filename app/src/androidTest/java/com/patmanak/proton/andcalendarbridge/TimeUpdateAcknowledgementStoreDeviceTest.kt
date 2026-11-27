@@ -337,9 +337,10 @@ class TimeUpdateAcknowledgementStoreDeviceTest {
         val before = existing.associateWith { rows(store.readableDatabase, it) }
         assertFalse(before.getValue("title_update_acknowledgement_history").isEmpty())
         assertFalse(before.getValue("text_update_acknowledgement_history").isEmpty())
+        store.writableDatabase.execSQL("DROP TABLE guest_acknowledgement_receipts")
         store.writableDatabase.version = 20; store.close()
         ImportStore(context, name).use { reopened ->
-            assertEquals(28, reopened.readableDatabase.version)
+            assertEquals(29, reopened.readableDatabase.version)
             assertEquals(before, existing.associateWith { rows(reopened.readableDatabase, it) })
             for (table in added) assertTrue(rows(reopened.readableDatabase, table).isEmpty())
             assertEquals(LocalTimePreparationAdmission.STORED, reopened.retainCurrentLocalTimePreparation(preparation))
@@ -356,6 +357,7 @@ class TimeUpdateAcknowledgementStoreDeviceTest {
             store.writableDatabase.execSQL("DROP TABLE $table")
         // Collision at the second additive table forces rollback of earlier CREATEs too.
         store.writableDatabase.execSQL("CREATE TABLE time_update_acknowledgements (incompatible TEXT)")
+        store.writableDatabase.execSQL("DROP TABLE guest_acknowledgement_receipts")
         store.writableDatabase.version = 20; store.close()
         ImportStore(context, name).use { reopened -> reject { reopened.writableDatabase } }
         SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->

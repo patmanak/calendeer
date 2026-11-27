@@ -144,6 +144,8 @@ interface CalendarProjection {
     suspend fun captureOwnedSimpleEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = null
     /** Observe a single guest-only change on a dirty ordinary row, using the signed organizer base. */
     suspend fun captureOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert): OwnedLocalEditSnapshot? = null
+    /** Assert an exact return to the signed base. The optional native acknowledgement never sends anything. */
+    suspend fun revertedGuestDraft(scope: CalendarScope, base: RemoteChange.Upsert, clearDirty: Boolean): Boolean = false
 
     /** Advance only the exact dirty draft, or witness the exact clean verified projection after replay. */
     suspend fun acknowledgeOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert,

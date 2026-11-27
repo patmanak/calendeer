@@ -183,10 +183,11 @@ class EventDetailsStoreDeviceTest {
             db.execSQL("DROP TABLE IF EXISTS projection_bases")
             db.execSQL("DROP TABLE IF EXISTS local_edits")
             db.execSQL("INSERT INTO records(scope,event,payload,pending) VALUES(?,?,?,1)", arrayOf(key, "legacy", legacy))
+            db.execSQL("DROP TABLE guest_acknowledgement_receipts")
             db.version = 6
         }
         ImportStore(context, name).use { reopened ->
-            assertEquals(28, reopened.readableDatabase.version); assertEquals(0, profileCount(reopened))
+            assertEquals(29, reopened.readableDatabase.version); assertEquals(0, profileCount(reopened))
             assertEquals(receipt, reopened.delta { received }); assertEquals(ledger, reopened.delta { coverage })
             assertEquals("legacy-series", reopened.deletedSeriesUid(scope, master.eventId))
             assertEquals(legacy, reopened.readableDatabase.rawQuery("SELECT payload FROM records WHERE event='legacy'", null).use {

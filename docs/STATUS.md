@@ -69,7 +69,7 @@ maintainer approval and the [distribution checks](FDROID.md).
 - Etar guest edits on the test phone reached Proton through the Android worker.
   Both saved drafts resumed after an in-place compatibility update and app reopen.
   Signed reads and native acknowledgements confirmed the add and remove on the same event.
-  Closed-app delivery without recovery and superseded guest edits remain release gates. [Guest changes](research/GUEST_WRITES.md).
+  Closed-app delivery without a recovery step remains a release gate. [Guest changes](research/GUEST_WRITES.md).
 - UNKNOWN is inspect-only, never reset/resend. Unsupported local changes and
   conflicts retain their variants. Native permission/account/generation and consent
   are rechecked; a system sync request cannot lift a paused CREATE.

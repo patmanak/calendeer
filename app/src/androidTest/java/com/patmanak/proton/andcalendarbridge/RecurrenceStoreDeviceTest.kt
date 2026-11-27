@@ -241,10 +241,11 @@ class RecurrenceStoreDeviceTest {
             db.execSQL("DROP TABLE projection_bases")
             db.execSQL("DROP TABLE local_edits")
             db.execSQL("INSERT INTO records(scope,event,payload,pending) VALUES(?,?,?,1)", arrayOf(key, "legacy", legacy))
+            db.execSQL("DROP TABLE guest_acknowledgement_receipts")
             db.version = 5
         }
         ImportStore(context, name).use { reopened ->
-            assertEquals(28, reopened.readableDatabase.version)
+            assertEquals(29, reopened.readableDatabase.version)
             assertEquals(legacy, reopened.readableDatabase.rawQuery("SELECT payload FROM records WHERE event='legacy'", null).use {
                 assertTrue(it.moveToFirst()); it.getString(0)
             })

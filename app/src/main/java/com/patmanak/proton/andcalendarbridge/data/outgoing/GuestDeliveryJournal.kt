@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.patmanak.proton.andcalendarbridge.data.calendar.CalendarProjection
+import com.patmanak.proton.andcalendarbridge.data.importing.GuestAcknowledgementReceipt
 import com.patmanak.proton.andcalendarbridge.sync.*
 
 /** A second request inside the existing update owner, sharing its connection, transactions and uniqueness constraints. */
@@ -98,6 +99,17 @@ internal class GuestDeliveryJournal(
             evidence.change != baseline || baseline.eventId != owner.eventId || baseline.revision != evidence.revision ||
             expected.progress.phase != GuestDeliveryPhase.BOTH_PROVEN || expected.protectedProof != evidence.protectedProof)
             return false
+        return markCompleted(expected, admit)
+    }
+
+    /** An immutable import-DB receipt survives projection of subsequent remote revisions. */
+    suspend fun completeRecorded(expected: GuestJournalRecord, receipt: GuestAcknowledgementReceipt,
+        admit: (CalendarScope) -> Boolean): Boolean {
+        val owner = expected.owner
+        val proof = expected.protectedProof ?: return false
+        if (expected.progress.phase != GuestDeliveryPhase.BOTH_PROVEN || receipt.scope != owner.scope ||
+            receipt.event != owner.eventId || receipt.local != owner.localIntentId || receipt.baseRevision != owner.baseRevision ||
+            receipt.revision == owner.baseRevision || receipt.proofHash != GuestJournalRecord.hash(proof)) return false
         return markCompleted(expected, admit)
     }
 

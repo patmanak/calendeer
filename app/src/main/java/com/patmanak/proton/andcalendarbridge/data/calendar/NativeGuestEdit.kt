@@ -39,9 +39,12 @@ internal fun RemoteChange.Upsert.qualifiedGuestEditor(): Boolean =
                 !it.person.email.equals(details.organizer?.email, ignoreCase = true) }
         } == true
 
+internal enum class GuestReversion { OBSERVE, ACKNOWLEDGE }
+
 internal fun AndroidCalendarProjection.readNativeGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert,
     expected: EventContent? = null, verified: RemoteChange.Upsert? = null, nonce: String? = null,
-    checkActive: () -> Unit): OwnedLocalEditSnapshot? {
+    reversion: GuestReversion? = null, checkActive: () -> Unit): OwnedLocalEditSnapshot? {
+    check(reversion == null || (expected == null && verified == null && nonce == null))
     if (!base.qualifiedGuestEditor() || (verified != null &&
             (expected == null || !guestReadbackMatches(base, expected, verified)))) return null
     val proof = nonce?.let { guestAcknowledgementMarker(it) ?: return null }
@@ -63,7 +66,7 @@ internal fun AndroidCalendarProjection.readNativeGuestEdit(scope: CalendarScope,
     val dirty = values.getAsInteger(Events.DIRTY)
     val source = when (dirty) {
         1 -> base
-        0 -> verified ?: return null
+        0 -> verified ?: base.takeIf { reversion != null } ?: return null
         else -> return null
     }
     val marker = values.getAsString(Events.SYNC_DATA3)
@@ -99,15 +102,16 @@ internal fun AndroidCalendarProjection.readNativeGuestEdit(scope: CalendarScope,
     val removingLastGuest = attendeeRows.isEmpty() && base.content.details?.let {
         it.organizer != null && it.attendees.size == 1
     } == true
+    val revertedEmptyRoster = reversion != null && attendeeRows.isEmpty() && base.content.details?.attendees?.isEmpty() == true
     if (selfStatus != Attendees.ATTENDEE_STATUS_NONE &&
-        !(selfStatus == Attendees.ATTENDEE_STATUS_ACCEPTED && (organizer != null || removingLastGuest))) return null
+        !(selfStatus == Attendees.ATTENDEE_STATUS_ACCEPTED && (organizer != null || removingLastGuest || revertedEmptyRoster))) return null
     val guest = guests.singleOrNull()
-    val attendee = guest?.let { readNativeGuest(it, row, draft = dirty == 1) ?: return null }
+    val attendee = guest?.let { readNativeGuest(it, row, draft = dirty == 1 && reversion == null) ?: return null }
     val content = EventContent(values.getAsString(Events.TITLE).orEmpty(), time,
         values.getAsString(Events.DESCRIPTION).orEmpty(), values.getAsString(Events.EVENT_LOCATION).orEmpty(),
         color.logicalColor(rawColor), details = requireNotNull(source.content.details)
             .copy(reminders = reminders.reminders, attendees = listOfNotNull(attendee)))
-    if (dirty == 0) {
+    if (dirty == 0 || reversion != null) {
         if (content != source.content) return null
     } else if (guestOnlyChange(base, content) == null || (expected != null && content != expected)) return null
 
@@ -172,6 +176,15 @@ internal fun AndroidCalendarProjection.readNativeGuestEdit(scope: CalendarScope,
             counts += 1
         }
         personalMetadata.assertReminders(reminders, checks, counts)
+    }
+    if (reversion == GuestReversion.ACKNOWLEDGE && dirty == 1) {
+        // The Provider owns SELF_ATTENDEE_STATUS and forbids updates to that column.
+        val flags = ContentValues().apply { put(Events.DIRTY, 0) }
+        checks += ContentProviderOperation.newUpdate(uri).withSelection(identity.sql, identity.args)
+            .withValues(flags).withExpectedCount(1).build()
+        val clean = ContentValues(values).apply { putAll(flags); putNull(Events.MUTATORS) }
+        checks += guestAssertion(uri, identity, 1, clean)
+        counts.addAll(listOf(1, 1))
     }
     checkActive()
     requirePermissions()

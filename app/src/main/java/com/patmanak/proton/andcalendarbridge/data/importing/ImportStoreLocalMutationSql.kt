@@ -90,11 +90,14 @@ internal class ImportStoreLocalMutationSql(
     }
 
     fun restoreGuestAcknowledgement(db: SQLiteDatabase, intent: LocalEditIntent, verified: RemoteChange.Upsert,
-        nativeAcknowledged: Boolean): Boolean {
-        if (!guestReadbackMatches(intent.base, intent.content, verified) ||
-            !guestAcknowledgementSource(db, intent, verified, nativeAcknowledged))
-            return false
+        nativeAcknowledged: Boolean, receipt: GuestAcknowledgementReceipt): Boolean {
         val event = intent.base.eventId
+        if (receipt.scope != intent.scope || receipt.event != event || receipt.local != intent.id ||
+            receipt.baseRevision != intent.base.revision || receipt.revision != verified.revision ||
+            !guestReadbackMatches(intent.base, intent.content, verified)) return false
+        val retained = ImportGuestAcknowledgementSql.read(db, intent.scope, intent.id)
+        if (retained != null) return retained == receipt
+        if (!guestAcknowledgementSource(db, intent, verified, nativeAcknowledged)) return false
         val scopeKey = key(intent.scope)
         val newBase = encodeChange(verified)
         val oldBase = encodeChange(intent.base)
@@ -108,6 +111,7 @@ internal class ImportStoreLocalMutationSql(
         db.update("records", ContentValues().apply { put("pending", 0) },
             "scope=? AND event=? AND payload=?", eventArgs + newBase)
         requeueDistinctUpdateObservation(db, intent, null, newBase)
+        ImportGuestAcknowledgementSql.insert(db, receipt)
         return true
     }
 

@@ -502,11 +502,17 @@ class AndroidCalendarProjection(context: Context,
         return operation { readNativeGuestEdit(scope, base, checkActive = caller::ensureActive) }
     }
 
+    override suspend fun revertedGuestDraft(scope: CalendarScope, base: RemoteChange.Upsert, clearDirty: Boolean): Boolean {
+        val caller = kotlinx.coroutines.currentCoroutineContext()
+        val reversion = if (clearDirty) GuestReversion.ACKNOWLEDGE else GuestReversion.OBSERVE
+        return operation { readNativeGuestEdit(scope, base, reversion = reversion, checkActive = caller::ensureActive) != null }
+    }
+
     override suspend fun acknowledgeOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert,
         expected: EventContent, verified: RemoteChange.Upsert, nonce: String?): OwnedEventWitness? {
         val caller = kotlinx.coroutines.currentCoroutineContext()
         return operation {
-            readNativeGuestEdit(scope, base, expected, verified, nonce, caller::ensureActive)?.let {
+            readNativeGuestEdit(scope, base, expected, verified, nonce, checkActive = caller::ensureActive)?.let {
                 OwnedEventWitness(it.calendarRow, it.eventRow, verified.revision)
             }
         }

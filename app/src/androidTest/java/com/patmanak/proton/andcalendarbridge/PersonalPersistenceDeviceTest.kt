@@ -221,7 +221,8 @@ class PersonalPersistenceDeviceTest {
         PersonalUpdateVerifiedResult.of(record, PersonalUpdateSubmissionObservation.Verified(record, event))
     private val allow: (CalendarScope) -> Boolean = { true }
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
-    private val addedImport = listOf("personal_edit_preparations", "personal_update_acknowledgements", "personal_update_acknowledgement_history")
+    private val addedImport = listOf("personal_edit_preparations", "personal_update_acknowledgements",
+        "personal_update_acknowledgement_history", "guest_acknowledgement_receipts")
 
     private fun journalFixture(block: suspend (TitleUpdateAttemptStore, String) -> Unit) = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("providerFixture") == "true")
@@ -418,7 +419,7 @@ class PersonalPersistenceDeviceTest {
         for (table in addedImport) store.writableDatabase.execSQL("DROP TABLE $table")
         store.writableDatabase.version = 22; store.close()
         ImportStore(context, name).use { reopened ->
-            assertEquals(28, reopened.readableDatabase.version)
+            assertEquals(29, reopened.readableDatabase.version)
             assertEquals(before, snapshot(reopened.readableDatabase, old))
             for (table in addedImport) assertTrue(bytes(reopened.readableDatabase, table).isEmpty())
             assertEquals(legacyPreparation.intent, reopened.localTimeEditPreparation(scope, legacy.base.eventId)!!.intent)

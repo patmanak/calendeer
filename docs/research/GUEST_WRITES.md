@@ -212,11 +212,18 @@ import baseline from that stamp even after a newer native edit. Once Mail has
 accepted the message, the original Calendar operation remains bound to the
 same source revision. A later edit is retained for reconciliation.
 
-A newer Android change before the first acknowledgement can keep the
-completed service attempt open locally. A superseded unclaimed preparation
-also needs a recovery path. Completion after a restart still depends on the
-acknowledged revision in the import baseline. These cases remain open for the
-candidate.
+A verified replacement or exact reversion retires an unclaimed Mail request and
+archives the old local draft. The worker rechecks the Android row before
+clearing a reverted draft. A failure during request qualification leaves the
+request ready to retry. Once a request is claimed, an uncertain response stays
+inspect-only.
+
+The import transaction stores a receipt bound to the protected readback when
+it acknowledges a guest change. After a restart the worker can close that
+attempt even if a newer revision has reached the import baseline. An older
+database without a receipt still needs the exact acknowledged baseline. A
+newer Android change before the first native acknowledgement can keep the
+completed service attempt open locally.
 
 The Calendar reader checks every returned roster against the signed event. The
 complete roster and its deprecated projection can carry different optional

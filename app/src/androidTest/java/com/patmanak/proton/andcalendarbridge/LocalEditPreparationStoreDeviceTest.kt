@@ -221,10 +221,11 @@ class LocalEditPreparationStoreDeviceTest {
             it.execSQL("DROP TABLE local_edit_preparations")
             it.execSQL("DROP TABLE title_update_acknowledgement_history")
             it.execSQL("DROP TABLE title_update_acknowledgements")
+            it.execSQL("DROP TABLE guest_acknowledgement_receipts")
             it.version = 13
         }
         ImportStore(context, name).use { upgraded ->
-            assertEquals(28, upgraded.readableDatabase.version)
+            assertEquals(29, upgraded.readableDatabase.version)
             assertEquals(edit(), upgraded.localEdit(scope, base.eventId)); assertEquals(base, upgraded.projectedBaseline(scope, base.eventId))
             assertEquals(receipt, upgraded.transaction(scope) { (this as StagedSyncTransaction).received })
             assertNull(upgraded.localEditPreparation(scope, base.eventId)); assertTrue(upgraded.retainLocalEditPreparation(preparation()))

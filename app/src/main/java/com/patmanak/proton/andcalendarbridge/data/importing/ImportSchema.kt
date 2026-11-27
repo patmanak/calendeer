@@ -40,13 +40,14 @@ internal object ImportSchema {
         createTextPreparationAndAcknowledgements(db)
         createTimePreparationAndAcknowledgements(db)
         createPersonalPreparationAndAcknowledgements(db)
+        ImportGuestAcknowledgementSql.createTable(db)
         createConflictArchives(db)
         addEditProfile(db, "conflict_archives")
         createDeleteAcknowledgements(db)
         addDetachedFamilies(db)
     }
     fun upgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int, checkCapacity: (SQLiteDatabase) -> Unit) {
-        check(oldVersion in 1..27 && newVersion in 25..28 && oldVersion < newVersion) { "Explicit import schema migration required" }
+        check(oldVersion in 1..28 && newVersion in 25..29 && oldVersion < newVersion) { "Explicit import schema migration required" }
         if (oldVersion < 25 || (oldVersion < 27 && newVersion >= 27)) {
             if (oldVersion < 24) upgradeTo24(db, oldVersion, 24, checkCapacity)
             CapturedCreateSchemaMigration.rebuild(db, listOf("captured_create_bases")) { createCapturedBases(db, newVersion >= 27) }
@@ -55,13 +56,14 @@ internal object ImportSchema {
             addLocalEditProfile(db)
             addEditProfile(db, "conflict_archives")
         }
-        if (newVersion >= 28) {
+        if (oldVersion < 28 && newVersion >= 28) {
             // Some upgraded databases reached v27 with the original conflict archive layout.
             // Its existing rows used the simple profile; preserve their bytes and IDs.
             addLocalEditProfile(db)
             addEditProfile(db, "conflict_archives")
             addDetachedFamilies(db)
         }
+        if (oldVersion < 29 && newVersion >= 29) ImportGuestAcknowledgementSql.createTable(db)
     }
 
     private fun addDetachedFamilies(db: SQLiteDatabase) {

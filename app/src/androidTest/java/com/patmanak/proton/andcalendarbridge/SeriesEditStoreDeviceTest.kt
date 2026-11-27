@@ -158,7 +158,7 @@ class SeriesEditStoreDeviceTest {
     @Test fun migrationFromIndependentVersionTwentyFiveKeepsEveryHistoricalByteAndDefaultsToSimple() = legacy { name, before ->
         ImportStore(context, name).use { store ->
             val db = store.writableDatabase
-            assertEquals(28, db.version); assertEquals(before, rows(db))
+            assertEquals(29, db.version); assertEquals(before, rows(db))
             db.rawQuery("SELECT edit_profile FROM local_edits", null).use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
             db.rawQuery("SELECT base,local,edit_profile FROM conflict_archives", null).use {
                 assertTrue(it.moveToFirst()); assertEquals(before.single()[5], it.getString(0))
@@ -176,7 +176,7 @@ class SeriesEditStoreDeviceTest {
             }
             ImportStore(context, name).use { store ->
                 val db = store.writableDatabase
-                assertEquals(28, db.version)
+                assertEquals(29, db.version)
                 assertEquals(before, rows(db))
                 db.rawQuery("SELECT edit_profile, detached_family FROM conflict_archives", null).use {
                     assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)); assertTrue(it.isNull(1))
@@ -198,7 +198,7 @@ class SeriesEditStoreDeviceTest {
                 while (columns.moveToNext()) assertNotEquals("edit_profile", columns.getString(1))
             }
         }
-        ImportStore(context, name).use { assertEquals(28, it.readableDatabase.version); assertEquals(before, rows(it.readableDatabase)) }
+        ImportStore(context, name).use { assertEquals(29, it.readableDatabase.version); assertEquals(before, rows(it.readableDatabase)) }
     }
     private fun rows(db: SQLiteDatabase) = db.rawQuery("SELECT scope,mutation,event,adapter,version,base,local,state,kind FROM local_edits ORDER BY event", null).use {
         buildList { while (it.moveToNext()) add((0 until it.columnCount).map { index -> it.getString(index) }) }

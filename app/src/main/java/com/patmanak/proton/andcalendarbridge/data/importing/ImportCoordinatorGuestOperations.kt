@@ -62,6 +62,19 @@ internal class ImportCoordinatorGuestOperations(
         access.withScopedEditOwner(scope, admission, true, false, sendingEnabled = enabled) { owner ->
             val observe = imports.systemPersonalEvidenceAdmission(scope)
             val retained = journal.read(scope, id, observe)
+            suspend fun finish(completed: Boolean): Boolean {
+                if (completed) {
+                    proofRetained()
+                    refresh()
+                }
+                return completed
+            }
+            if (retained?.progress?.phase == GuestDeliveryPhase.BOTH_PROVEN) {
+                val hash = GuestJournalRecord.hash(requireNotNull(retained.protectedProof))
+                val receipt = owner.read { store.guestAcknowledgement(retained.owner, hash) }
+                if (receipt != null)
+                    return@withScopedEditOwner finish(journal.completeRecorded(retained, receipt, owner.admit))
+            }
             val source = if (retained == null) fresh() else port.restoreSource(retained.owner, retained.capsule()) { owner.active() }
             if (source == null || source.scope != scope || source.attempt != id ||
                 source.attempt != MutationId("guest/" + source.local.value)) return@withScopedEditOwner false
@@ -79,18 +92,23 @@ internal class ImportCoordinatorGuestOperations(
                 if (retired || !nativeDraft()) {
                     val previous = local() ?: return@withScopedEditOwner false
                     if (previous.state != LocalEditState.PAUSED) return@withScopedEditOwner false
-                    val latest = if (owner.read { store.qualifyGuestAcknowledgement(previous) }) owner.read {
+                    val qualified = owner.read { store.qualifyGuestAcknowledgement(previous) }
+                    val latest = if (qualified) owner.read {
                         projection.captureOwnedGuestEdit(scope, previous.base)
                             ?: projection.captureOwnedPersonalEdit(scope, previous.base)
                             ?: projection.captureOwnedSimpleEdit(scope, previous.base)
                     } else null
-                    if (latest == null) {
+                    val reverted = latest == null && qualified &&
+                        owner.read { projection.revertedGuestDraft(scope, previous.base, clearDirty = false) }
+                    if (latest == null && !reverted) {
                         if (retained == null && owner.read { store.retainUnsupportedBareUpdate(previous) }) refresh()
                         return@withScopedEditOwner false
                     }
-                    if (!retired && latest.content == previous.content) return@withScopedEditOwner false
-                    val replacement = previous.copy(id = MutationId(UUID.randomUUID().toString()), content = latest.content)
+                    if (!retired && latest?.content == previous.content) return@withScopedEditOwner false
+                    val replacement = latest?.let { previous.copy(id = MutationId(UUID.randomUUID().toString()), content = it.content) }
                     if (retained != null && !journal.retireUnsent(retained, owner.admit)) return@withScopedEditOwner false
+                    if (reverted && !owner.read { projection.revertedGuestDraft(scope, previous.base, clearDirty = true) })
+                        return@withScopedEditOwner false
                     if (!owner.read { store.replaceUnsentGuestDraft(previous, replacement) }) return@withScopedEditOwner false
                     proofRetained()
                     refresh()
@@ -113,6 +131,8 @@ internal class ImportCoordinatorGuestOperations(
 
             if (intent != null) {
                 val nonce = UUID.nameUUIDFromBytes(protectedProof.encodeToByteArray()).toString()
+                val receipt = GuestAcknowledgementReceipt(scope, source.event, intent.id, intent.base.revision, proof.revision,
+                    GuestJournalRecord.hash(protectedProof))
                 val previous = owner.read { projection.inspectGuestAcknowledgement(scope, source.event, proof.revision, nonce) }
                 if (!guestReadbackMatches(intent.base, intent.content, change) ||
                     !owner.read { store.qualifyGuestAcknowledgement(intent, change, previous != null) })
@@ -121,17 +141,14 @@ internal class ImportCoordinatorGuestOperations(
                     projection.acknowledgeOwnedGuestEdit(scope, intent.base, intent.content, change, nonce)
                 }
                 if (witness?.revision != proof.revision ||
-                    !owner.read { store.restoreGuestAcknowledgement(intent, change, nativeAcknowledged = true) })
+                    !owner.read { store.restoreGuestAcknowledgement(intent, change, nativeAcknowledged = true, receipt = receipt) })
                     return@withScopedEditOwner false
+                return@withScopedEditOwner finish(journal.completeRecorded(record, receipt, owner.admit))
             }
+            // Compatibility for a v28 import that committed the native ACK before receipts existed.
             val baseline = owner.read { store.projectedBaseline(scope, source.event) } ?: return@withScopedEditOwner false
             if (!baseline.sameProjectionAs(change)) return@withScopedEditOwner false
-            val complete = journal.completeAcknowledged(record, proof, baseline, owner.admit)
-            if (complete) {
-                proofRetained()
-                refresh()
-            }
-            complete
+            finish(journal.completeAcknowledged(record, proof, baseline, owner.admit))
         }
 
     private fun GuestJournalRecord.capsule() = GuestDeliveryCapsule(protectedContext, protectedMail, protectedCalendar)

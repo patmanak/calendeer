@@ -43,6 +43,7 @@ import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -69,14 +70,7 @@ class GuestEditProviderDeviceTest {
             assertEquals("1", field(row, Events.IS_ORGANIZER))
             assertEquals(projection.accountFor(scope.account).name, field(row, Events.ORGANIZER))
             val originalReminder = reminderRow(row)
-            val owner = projection.accountFor(scope.account).name
-            val placeholder = requireNotNull(resolver.insert(Attendees.CONTENT_URI, ContentValues().apply {
-                put(Attendees.EVENT_ID, row)
-                put(Attendees.ATTENDEE_EMAIL, owner)
-                put(Attendees.ATTENDEE_RELATIONSHIP, Attendees.RELATIONSHIP_ORGANIZER)
-                put(Attendees.ATTENDEE_TYPE, Attendees.TYPE_REQUIRED)
-                put(Attendees.ATTENDEE_STATUS, Attendees.ATTENDEE_STATUS_ACCEPTED)
-            }))
+            val placeholder = insertOrganizer(scope, row)
             // Etar stores a newly added address as its own label with status NONE.
             val guestRow = insertGuest(row)
             val draft = base.content.copy(details = base.content.details!!.copy(attendees = listOf(guest)))
@@ -111,6 +105,27 @@ class GuestEditProviderDeviceTest {
             resolver.query(placeholder, arrayOf(Attendees.ATTENDEE_EMAIL), null, null, null)!!.use {
                 assertEquals(0, it.count)
             }
+        }
+    }
+
+    @Test fun returningToTheExactBaseCanClearTheNativeDraftWithoutChangingRevision() = runBlocking {
+        fixture { scope, _, row, base ->
+            val revision = field(row, Events.SYNC_DATA2)
+            val reminder = reminderRow(row)
+            val placeholder = insertOrganizer(scope, row)
+            val guestRow = insertGuest(row)
+            assertFalse(projection.revertedGuestDraft(scope, base, clearDirty = true))
+            assertEquals(1, resolver.delete(guestRow, null, null))
+            assertEquals(1, resolver.delete(placeholder, null, null))
+            val ownerStatus = field(row, Events.SELF_ATTENDEE_STATUS)
+            assertTrue(projection.revertedGuestDraft(scope, base, clearDirty = false))
+            assertEquals("1", field(row, Events.DIRTY))
+            assertTrue(projection.revertedGuestDraft(scope, base, clearDirty = true))
+            assertEquals("0", field(row, Events.DIRTY))
+            assertEquals(revision, field(row, Events.SYNC_DATA2))
+            assertEquals(ownerStatus, field(row, Events.SELF_ATTENDEE_STATUS))
+            assertEquals(reminder, reminderRow(row))
+            assertTrue(AndroidCalendarProjection(context).revertedGuestDraft(scope, base, clearDirty = true))
         }
     }
 
@@ -218,6 +233,15 @@ class GuestEditProviderDeviceTest {
             }
         }
     }
+
+    private fun insertOrganizer(scope: CalendarScope, row: Long): Uri =
+        requireNotNull(resolver.insert(Attendees.CONTENT_URI, ContentValues().apply {
+            put(Attendees.EVENT_ID, row)
+            put(Attendees.ATTENDEE_EMAIL, projection.accountFor(scope.account).name)
+            put(Attendees.ATTENDEE_RELATIONSHIP, Attendees.RELATIONSHIP_ORGANIZER)
+            put(Attendees.ATTENDEE_TYPE, Attendees.TYPE_REQUIRED)
+            put(Attendees.ATTENDEE_STATUS, Attendees.ATTENDEE_STATUS_ACCEPTED)
+        }))
 
     private fun insertGuest(row: Long, status: Int = Attendees.ATTENDEE_STATUS_NONE): Uri =
         checkNotNull(resolver.insert(Attendees.CONTENT_URI, ContentValues().apply {

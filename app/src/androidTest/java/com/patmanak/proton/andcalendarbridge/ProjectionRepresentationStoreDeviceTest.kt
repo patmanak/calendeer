@@ -168,10 +168,11 @@ class ProjectionRepresentationStoreDeviceTest {
             db.execSQL("DROP TABLE old_receipts")
             db.execSQL("DROP TABLE title_update_acknowledgement_history")
             db.execSQL("DROP TABLE title_update_acknowledgements")
+            db.execSQL("DROP TABLE guest_acknowledgement_receipts")
             db.version = 14
         }
         ImportStore(context, name).use { reopened ->
-            assertEquals(28, reopened.readableDatabase.version); assertEquals(receipt, reopened.projectionReceipt(scope, next.eventId))
+            assertEquals(29, reopened.readableDatabase.version); assertEquals(receipt, reopened.projectionReceipt(scope, next.eventId))
             assertEquals(basePayload, reopened.readableDatabase.rawQuery("SELECT payload FROM projection_bases", null).use { it.moveToFirst(); it.getString(0) })
             assertEquals(receiptPayload, reopened.readableDatabase.rawQuery("SELECT payload FROM projection_receipts", null).use { it.moveToFirst(); it.getString(0) })
             assertTrue(reopened.restoreProjection(AppliedProjectionWitness(receipt)))

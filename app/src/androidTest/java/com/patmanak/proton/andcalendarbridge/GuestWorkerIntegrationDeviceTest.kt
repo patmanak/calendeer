@@ -12,8 +12,10 @@ import com.patmanak.proton.andcalendarbridge.data.calendar.OwnedLocalEditSnapsho
 import com.patmanak.proton.andcalendarbridge.data.importing.ImportCoordinator
 import com.patmanak.proton.andcalendarbridge.data.importing.ImportScheduler
 import com.patmanak.proton.andcalendarbridge.data.importing.ImportStore
+import com.patmanak.proton.andcalendarbridge.data.importing.GuestAcknowledgementReceipt
 import com.patmanak.proton.andcalendarbridge.data.importing.LocalEditCaptureResult
 import com.patmanak.proton.andcalendarbridge.data.outgoing.AndroidTitleRecoveryCursorStore
+import com.patmanak.proton.andcalendarbridge.data.outgoing.GuestJournalRecord
 import com.patmanak.proton.andcalendarbridge.data.outgoing.SystemTitleRecoveryProgress
 import com.patmanak.proton.andcalendarbridge.data.outgoing.SystemUpdateController
 import com.patmanak.proton.andcalendarbridge.data.outgoing.TitleUpdateAttemptStore
@@ -39,8 +41,10 @@ import org.junit.runner.RunWith
 class GuestWorkerIntegrationDeviceTest {
     @Test fun offlineCaptureAndReopenedCalendarInspectionNeverRepeatEitherSend() = journey(false)
     @Test fun supersededUnsentInvitationArchivesOldDraftAndSendsOnlyTheReplacement() = journey(true)
+    @Test fun interruptedClosureUsesTheImportReceiptAfterAStillNewerRevision() = journey(false, interruptedAck = true)
+    @Test fun fullReversionClosesTheUnsentRequestEvenAfterJournalRetirement() = journey(false, revertDraft = true)
 
-    private fun journey(replaceDraft: Boolean) = runBlocking {
+    private fun journey(replaceDraft: Boolean, interruptedAck: Boolean = false, revertDraft: Boolean = false) = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val token = UUID.randomUUID().toString()
         val importDB = "guest-worker-import-$token.db"
@@ -66,6 +70,7 @@ class GuestWorkerIntegrationDeviceTest {
         val recipients = mutableListOf<String>()
         var calendarWrites = 0
         var nativeWrites = 0
+        var clearedReversion = false
         var wakes = 0
         var signedReadbackAvailable = false
         var mailQualificationDown = true
@@ -85,7 +90,12 @@ class GuestWorkerIntegrationDeviceTest {
                 assertTrue(admitOperation())
                 assertEquals(target, scope)
                 assertTrue(original.sameProjectionAs(base))
-                return if (nativeWrites == 0) OwnedLocalEditSnapshot(7, 51, nativeDraft) else null
+                return if (nativeWrites == 0 && nativeDraft != base.content) OwnedLocalEditSnapshot(7, 51, nativeDraft) else null
+            }
+            override suspend fun revertedGuestDraft(scope: CalendarScope, base: RemoteChange.Upsert, clearDirty: Boolean): Boolean {
+                if (scope != target || base != original || nativeDraft != base.content) return false
+                if (clearDirty) clearedReversion = true
+                return true
             }
             override suspend fun acknowledgeOwnedGuestEdit(scope: CalendarScope, base: RemoteChange.Upsert,
                 expected: EventContent, verified: RemoteChange.Upsert, nonce: String?): OwnedEventWitness {
@@ -203,6 +213,20 @@ class GuestWorkerIntegrationDeviceTest {
             assertTrue(cycle(worker, network = true).failed)
             assertEquals(GuestDeliveryPhase.MAIL_READY, journalStore.guestJournal.read(target, attempt) { true }?.progress?.phase)
             assertTrue(deliveries.isEmpty())
+            if (revertDraft) {
+                val old = requireNotNull(journalStore.guestJournal.read(target, attempt) { true })
+                assertTrue(journalStore.guestJournal.retireUnsent(old) { true })
+                nativeDraft = original.content
+                mailQualificationDown = false
+                assertTrue(cycle(controller(), network = true).more)
+                assertTrue(clearedReversion)
+                store.admitTransaction = { it == target }
+                assertNull(store.localEdit(target, original.eventId))
+                assertEquals(original, store.projectedBaseline(target, original.eventId))
+                assertTrue(deliveries.isEmpty())
+                assertEquals(0, calendarWrites)
+                return@runBlocking
+            }
             if (replaceDraft) {
                 val old = requireNotNull(journalStore.guestJournal.read(target, attempt) { true })
                 nativeDraft = draft
@@ -233,14 +257,31 @@ class GuestWorkerIntegrationDeviceTest {
             assertEquals(0, nativeWrites)
             assertEquals(GuestDeliveryPhase.CALENDAR_UNKNOWN, journalStore.guestJournal.read(target, attempt) { true }?.progress?.phase)
 
+            val finalBaseline = if (interruptedAck) {
+                val journal = journalStore.guestJournal
+                val unknown = requireNotNull(journal.read(target, attempt) { true })
+                assertTrue(journal.calendarVerified(unknown, proof.protectedProof) { true })
+                store.admitTransaction = { it == target }
+                val receipt = GuestAcknowledgementReceipt(target, original.eventId, retained.id, original.revision,
+                    verified.revision, GuestJournalRecord.hash(proof.protectedProof))
+                nativeWrites++ // Represents the native CAS before the import-DB transaction of the interrupted run.
+                assertTrue(store.restoreGuestAcknowledgement(retained, verified, nativeAcknowledged = true, receipt = receipt))
+                val newer = verified.copy(revision = Revision("newer"), content = verified.content.copy(title = "New remote title"))
+                store.transaction(target) {
+                    putRemote(newer)
+                    putProjection(ProjectionIntent(target, newer))
+                }
+                assertEquals(1, store.acknowledge(ProjectionIntent(target, newer)))
+                newer
+            } else verified
             journalStore.close()
             journalStore = TitleUpdateAttemptStore(context, journalDB)
-            signedReadbackAvailable = true
+            signedReadbackAvailable = !interruptedAck
             val reopened = controller()
             assertEquals(SystemTitleRecoveryProgress(more = true), cycle(reopened, network = true))
             store.admitTransaction = { it == target }
             assertNull(store.localEdit(target, original.eventId))
-            assertTrue(verified.sameProjectionAs(requireNotNull(store.projectedBaseline(target, original.eventId))))
+            assertTrue(finalBaseline.sameProjectionAs(requireNotNull(store.projectedBaseline(target, original.eventId))))
             assertEquals(GuestDeliveryPhase.BOTH_PROVEN, journalStore.guestJournal.read(target, attempt) { true }?.progress?.phase)
             assertTrue(requireNotNull(journalStore.guestJournal.page(PersonalUpdateWorkQuery(target, 5)) { true }).entries.isEmpty())
             assertEquals(SystemTitleRecoveryProgress(), cycle(reopened, network = true))

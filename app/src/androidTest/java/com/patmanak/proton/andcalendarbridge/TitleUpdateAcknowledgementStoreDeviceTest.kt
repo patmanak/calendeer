@@ -404,9 +404,10 @@ class TitleUpdateAcknowledgementStoreDeviceTest {
         store.writableDatabase.execSQL("DROP TABLE conflict_archives")
         store.writableDatabase.execSQL("DROP TABLE title_update_acknowledgement_history")
         store.writableDatabase.execSQL("DROP TABLE title_update_acknowledgements")
+        store.writableDatabase.execSQL("DROP TABLE guest_acknowledgement_receipts")
         store.writableDatabase.version = 15; store.close()
         ImportStore(context, name).use { reopened ->
-            assertEquals(28, reopened.readableDatabase.version)
+            assertEquals(29, reopened.readableDatabase.version)
             sourceIntact(reopened); assertEquals(base, reopened.transaction(scope) { remote(base.eventId) })
             assertNull(reopened.titleUpdateAcknowledgement(scope, base.eventId)); assertTrue(reserve(reopened).fresh)
         }
